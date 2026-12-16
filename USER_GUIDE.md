@@ -1,4 +1,4 @@
-# Gwork Helper v0.2.2 베타
+# Gwork Helper v0.2.3 베타
 
 설치·업데이트·초기화·삭제는 [관리 안내](README.md)를 보세요.
 

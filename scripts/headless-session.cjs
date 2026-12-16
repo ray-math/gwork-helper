@@ -69,7 +69,7 @@ async function grantKlefLoopback(cdp,browserContextId,consent,dedicated=false) {
   const origin='https://klef.gwe.go.kr';
   if(!Array.isArray(consent?.browserPermissions)||!consent.browserPermissions.some(p=>
     p?.origin===origin && p.permission==='loopback-network' && p.reuseConsent===true &&
-    p.scope==='independent-temporary-headless-context'))return false;
+    p.scope===(dedicated?'dedicated-edge':'independent-temporary-headless-context')))return false;
   if(!browserContextId&&!dedicated)fail('NEIS_WINDOW_CONTEXT_NOT_UNIQUE');
   try{
     await cdp.send('Browser.setPermission',{browserContextId,origin,
@@ -124,14 +124,14 @@ async function setWindowState(context, page, windowState) {
   }
 }
 
-function profilePath(owner){
+function profilePath(owner,identity=root){
   const setting=path.join(root,'private','edge-profile.json');
   if(!fs.existsSync(setting))return;
   const opt=JSON.parse(fs.readFileSync(setting,'utf8').replace(/^\uFEFF/,''));
   if(opt.mode!=='dedicated'||opt.sessionPermissions!==true)return;
   const base=process.env.LOCALAPPDATA;
   if(!base||!path.isAbsolute(base)||base.startsWith('\\\\'))fail('EDGE_PROFILE_PATH_INVALID');
-  const hash=require('node:crypto').createHash('sha256').update(JSON.stringify([root,owner])).digest('hex').slice(0,24);
+  const hash=require('node:crypto').createHash('sha256').update(JSON.stringify([identity,owner])).digest('hex').slice(0,24);
   // The private run directory's ancestors have already passed the Windows ACL check.
   const dir=path.join(base,'gwork-helper','private','edge-'+hash);
   if(!fs.existsSync(dir))fs.mkdirSync(dir);
@@ -300,3 +300,41 @@ async function openMainDisplaySession({portalOnly=false}={}){
 }
 
 module.exports={openMainDisplaySession,grantKlefLoopback,createMinimizedPage,backgroundPage,enterNeis,certificateRow,startupErrorCode};
+
+// Change one origin/scheme pair only while our dedicated profile is offline.
+function wxsPreference(data,remember){
+  const site='https://klef.gwe.go.kr';
+  if(remember){
+    const pairs=(data.protocol_handler??={}).allowed_origin_protocol_pairs??={};
+    (pairs[site]??={}).wxsclient=true;
+  }else{
+    const pair=data.protocol_handler?.allowed_origin_protocol_pairs?.[site];
+    if(pair)delete pair.wxsclient;
+  }
+}
+module.exports.wxsPreference=wxsPreference;
+if(require.main===module && process.argv[2]==='wxs-profile'){
+  const profile=JSON.parse(fs.readFileSync(path.join(root,'private/profile.json'),'utf8').replace(/^\uFEFF/,''));
+  const owner=profile.person?.name??profile.profile?.name;
+  if(!owner)fail('DEDICATED_SETUP_REQUIRED');
+  const dir=profilePath(owner);
+  if(!dir)fail('DEDICATED_SETUP_REQUIRED');
+  if(!process.argv[3])console.log(dir);
+  else{
+    const file=path.join(dir,'Default','Preferences');
+    if(!['Remember','Forget'].includes(process.argv[3])||fs.realpathSync(file)!==file||
+       !fs.lstatSync(file).isFile()||fs.lstatSync(file).nlink!==1)fail('EDGE_PROFILE_PATH_INVALID');
+    const original=fs.readFileSync(file,'utf8'),data=JSON.parse(original);
+    wxsPreference(data,process.argv[3]==='Remember');
+    const next=JSON.stringify(data);
+    if(next!==original){
+      const temp=file+'.'+require('node:crypto').randomUUID();
+      fs.writeFileSync(temp,next,{flag:'wx'});
+      try{
+        if(fs.readFileSync(file,'utf8')!==original)fail('EDGE_PROFILE_BUSY');
+        fs.renameSync(temp,file);
+      }finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}
+    }
+    console.log('WXS_PROFILE_UPDATED');
+  }
+}

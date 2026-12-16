@@ -2,7 +2,7 @@
 const {projectRows}=require('../../core/table.cjs');
 const {installTakeover,withTarget}=require('../../core/takeover.cjs');
 const bodyPath=require.resolve('../../scripts/wxs-body.cjs');
-if(!require(bodyPath).openOnce)delete require.cache[bodyPath];
+if(!require(bodyPath).withViewer)delete require.cache[bodyPath];
 const editor=require(bodyPath);
 
 const fail=safeCode=>{throw Object.assign(new Error(safeCode),{safeCode});};
@@ -59,7 +59,11 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
   if(['budget','brief','bulk'].includes(input.op)&&(command!=='edufine'||!session.context.pages().some(p=>allowed(p,origin))))fail('EDUFINE_NOT_OPEN');
   const page=await openService(session,command,input.page);
   const guard=await installTakeover(page);
-  if(input.op==='controlStatus')return {ok:true,state:await guard.state(),reason:await guard.reason?.(),path:new URL(page.url()).pathname,badges:await page.locator('[data-neis-control]').evaluateAll(ns=>ns.map(n=>[n.shadowRoot?.querySelector('.dock')?.hidden,n.shadowRoot?.querySelector('.dock')?.dataset.owner]))};
+  if(input.op==='controlStatus')return {ok:true,
+    device:command==='edufine'?await page.evaluate(()=>Promise.all(['loopback-network','local-network'].map(async name=>{
+      try{return (await navigator.permissions.query({name})).state;}catch{return 'unknown';}
+    }))).then(([thisPC,network])=>({thisPC,network})):undefined,
+    state:await guard.state(),reason:await guard.reason?.(),path:new URL(page.url()).pathname,badges:await page.locator('[data-neis-control]').evaluateAll(ns=>ns.map(n=>[n.shadowRoot?.querySelector('.dock')?.hidden,n.shadowRoot?.querySelector('.dock')?.dataset.owner]))};
   if(input.op==='pause'||input.op==='resume')return {ok:true,state:await guard[input.op]()};
   await guard.begin();
   let keep=false;
@@ -414,8 +418,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
     return {opened:true,reused};
   }
   if(op==='open'&&row===name&&name.length>12&&await target.evaluate(n=>!!n.closest('td a')&&n.closest('a').title.includes('문서열기'))){
-    const {reused}=await editor.openOnce(name,click,check);
-    return {opened:true,reused};
+    return editor.withViewer(name,click,check);
   }
   // Only list views. Commands such as 결재, 반려, 기안, 재작성 or 임시저장 are not navigation.
   if(op==='open'&&!row&&/^(결재현황|결재(?:진행|완료|대기|요청)함|(?:결재진행|결재완료|결재대기|결재요청|반려|미완료|중단한|임시저장|자동저장|기안|제출대상|제출완료)문서|기안함|반려함|임시저장함|제출현황|제출목록)$/.test(name.replace(/\s/g,''))){

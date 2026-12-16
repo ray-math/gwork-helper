@@ -10,7 +10,7 @@
 2. 인증서 암호는 채팅에 쓰지 말고 **PC에 뜬 설치 창**에 입력하세요. 암호는 현재 Windows 계정으로 암호화해 이 PC에 저장합니다.
 3. 나이스 로그인과 화면 연결이 확인되면 설치 폴더에서 원하는 업무를 말하세요.
 
-직접 설치하려면 [최신 ZIP 내려받기](https://github.com/ray-math/gwork-helper/releases/latest/download/gwork-helper.zip) → 압축 풀기 → `gwork-helper.cmd` 실행 순서로 진행하세요. [처음 설치할 때 자주 묻는 내용](specs/setup.md)
+직접 설치하려면 [최신 ZIP 내려받기](https://github.com/ray-math/gwork-helper/releases/download/v0.2.3/gwork-helper-v0.2.3.zip) → 압축 풀기 → `gwork-helper.cmd` 실행 순서로 진행하세요. [처음 설치할 때 자주 묻는 내용](specs/setup.md)
 
 ## 어떤 일을 맡길 수 있나요?
 

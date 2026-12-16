@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$CertificatePath, [switch]$Check, [switch]$RememberEdge, [switch]$OfferOpen, [switch]$Wizard)
+param([string]$CertificatePath, [switch]$Check, [switch]$RememberEdge, [switch]$OfferOpen, [switch]$Wizard, [ValidateSet('Remember','Forget')][string]$KlefDevice, [ValidateSet('Remember','Forget')][string]$WxsProtocol)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'node-runtime.ps1')
@@ -60,6 +60,37 @@ $nodeVersion = & $node -p 'process.versions.node'
 if ([version]$nodeVersion -lt [version]'22.13.0') { throw 'Node.js 22.13 이상이 필요합니다.' }
 $edge = Read-NeisSetupJson $edgeFile
 $dedicated = $edge.mode -ceq 'dedicated' -and $edge.sessionPermissions -is [bool] -and $edge.sessionPermissions
+if ($WxsProtocol) {
+    if (!$dedicated -or !$hasOwner -or $Check -or $Wizard -or $KlefDevice -or $CertificatePath -or $OfferOpen -or $RememberEdge) { throw 'DEDICATED_SETUP_REQUIRED' }
+    if ($WxsProtocol -eq 'Remember') {
+        $exe=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'kedu\WXSClient.exe'
+        $command=(Get-Item 'Registry::HKEY_CLASSES_ROOT\wxsclient\shell\open\command').GetValue('')
+        $signature=Get-AuthenticodeSignature -LiteralPath $exe
+        if ($command -ine ('"'+$exe+'" "%1"') -or $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN="?HANDYSOFT[ ,]') {throw 'WXS_HANDLER_UNVERIFIED'}
+    }
+    $script=Join-Path $PSScriptRoot 'headless-session.cjs'
+    $dir=& $node $script wxs-profile
+    if ($LASTEXITCODE -or !$dir) {throw 'DEDICATED_SETUP_REQUIRED'}
+    if (Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object {$_.CommandLine -and $_.CommandLine.Contains($dir)}) {throw 'CLOSE_GWORK_EDGE'}
+    & $node $script wxs-profile $WxsProtocol
+    if ($LASTEXITCODE) {throw 'WXS_PREFERENCE_FAILED'}
+    return
+}
+if ($KlefDevice) {
+    if (!$dedicated -or !$granted -or $Check -or $Wizard -or $CertificatePath -or $OfferOpen -or $RememberEdge) { throw 'DEDICATED_SETUP_REQUIRED' }
+    $site='https://klef.gwe.go.kr'
+    $rules=@($consent.browserPermissions | Where-Object {
+        !($_.origin -ceq $site -and $_.permission -ceq 'loopback-network' -and $_.scope -ceq 'dedicated-edge')
+    })
+    if ($KlefDevice -eq 'Remember') {
+        $rules+=@{origin=$site;permission='loopback-network';scope='dedicated-edge';reuseConsent=$true;grantedOn=(Get-Date -Format yyyy-MM-dd)}
+    }
+    $consent.browserPermissions=$rules
+    $tmp=Join-Path $privateDir ([guid]::NewGuid().ToString('N')+'.tmp')
+    New-NeisSetupJson $tmp $consent
+    [IO.File]::Replace($tmp,$consentFile,[NullString]::Value)
+    return
+}
 if ($Check) {
     [ordered]@{
         configured = $hasOwner -and $granted -and $hasSecret -and $hasPlaywright

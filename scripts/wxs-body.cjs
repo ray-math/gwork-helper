@@ -32,61 +32,66 @@ async function openOnce(title,click,check){
   await click();
   return {reused:false,before};
 }
-async function closeViewer(title,before,state){
+async function card(title,before,state,mode){
   const win=state.windows?.[0];
-  if(!win||!before.ids||before.ids.includes(win.pid)||win.hwnd==='0')return false;
-  // Only a dedicated Edge child showing the read-only document card. Never discard or confirm.
-  const code=`
-    $ErrorActionPreference='Stop'
-    $app=Get-Process -Id $env:WXS_ID
-    $exe=Join-Path \${env:ProgramFiles(x86)} 'kedu\\WXSClient.exe'
-    if($app.Path -ne $exe -or "$($app.StartTime.Ticks)" -ne $env:WXS_TICKS -or "$($app.MainWindowHandle)" -ne $env:WXS_HWND -or $app.MainWindowTitle -cne $env:NEIS_DOC_TITLE){return}
-    $parent=(Get-CimInstance Win32_Process -Filter "ProcessId=$($app.Id)").ParentProcessId
-    $edge=Get-CimInstance Win32_Process -Filter "ProcessId=$parent AND Name='msedge.exe'"
-    if($edge.ParentProcessId -ne [int]$env:WXS_HOST -or $edge.CommandLine -notmatch 'remote-debugging-pipe'){return}
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-    $root=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    if(!$root.Current.IsEnabled -or $root.Current.ProcessId -ne $app.Id){return}
-    $names=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name})
-    if($names -cnotcontains '문서관리카드조회' -or $names -cnotcontains '본문복사' -or $names -match '임시저장|결재올림|상신'){return}
-    $app.Refresh()
-    if($app.MainWindowTitle -ceq $env:NEIS_DOC_TITLE -and "$($app.MainWindowHandle)" -eq $env:WXS_HWND -and $root.Current.IsEnabled -and $app.CloseMainWindow() -and $app.WaitForExit(1300)){'closed'}
-  `;
+  if(!win||!before.ids||before.ids.includes(win.pid)||win.hwnd==='0'||state.windows.length!==1)return {};
   const {stdout}=await require('node:util').promisify(execFile)('powershell.exe',
-    ['-NoProfile','-NonInteractive','-Command',code],{windowsHide:true,timeout:6500,
-      env:{...process.env,WXS_HOST:process.pid,WXS_ID:win.pid,WXS_TICKS:win.ticks,WXS_HWND:win.hwnd,NEIS_DOC_TITLE:title}});
-  return stdout.trim()==='closed';
+    ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'wxs-card.ps1'),mode],
+    {windowsHide:true,timeout:12000,env:{...process.env,WXS_HOST:process.pid,WXS_ID:win.pid,WXS_TICKS:win.ticks,WXS_HWND:win.hwnd,NEIS_DOC_TITLE:title}});
+  return JSON.parse(stdout.trim()||'{}');
 }
-async function saveBody(title,number,click,check,work){
+async function closeViewer(title,before,state){
+  return (await module.exports.card(title,before,state,'Close')).closed===true;
+}
+async function withViewer(title,click,check,read){
   const {before,reused}=await openOnce(title,click,check);
-  let state=before;
-  if(!reused){
-    for(let i=0;i<8;i++){
-      await new Promise(r=>setTimeout(r,500));
+  let state=before,result;
+  try{
+    if(!reused){
+      const deadline=Date.now()+12500;
+      do{
+        await check();
+        state=await module.exports.viewer(title);
+        if(state.starts.length)break;
+        await new Promise(r=>setTimeout(r,240));
+      }while(Date.now()<deadline);
+      if(!state.starts.length)fail('WXS_VIEWER_NOT_READY');
+      pending.delete(title);
+    }
+    await check();
+    const info=reused?{}:await module.exports.card(title,before,state,'Inspect');
+    if(!reused&&!info.ready)fail(info.code||'WXS_CARD_UNCONFIRMED');
+    await check();
+    result=read?await read(state):{opened:true};
+    result.reused=reused;
+    if(info.notice)result.notice=info.notice;
+    return result;
+  }finally{
+    if(!reused&&state!==before&&state.starts.length){
       await check();
-      state=await viewer(title);
-      if(state.starts.length)break;
+      const closed=await module.exports.closeViewer(title,before,state).catch(()=>false);
+      if(result){
+        result.viewerClosed=closed;
+        if(!closed)result.needsInspection=true;
+      }
     }
   }
-  if(!state.starts.length)fail('WXS_VIEWER_NOT_READY');
-  await check();
-  const result=await new Promise((resolve,reject)=>{
-    const proc=spawn('python',['-I','-B','-X','utf8',path.join(__dirname,'wxs-body.py')],{windowsHide:true,timeout:22000});
-    let raw='';
-    proc.stdout.on('data',b=>raw+=b);
-    proc.stderr.resume();
-    proc.on('error',reject);
-    proc.stdin.on('error',reject);
-    proc.on('close',()=>{try{resolve(JSON.parse(raw));}catch(e){reject(e);}});
-    proc.stdin.end(JSON.stringify({folder:state.folder,desktop:work??state.desktop,title,number,started:state.starts[0],wait:14}));
-  }).catch(()=>fail('WXS_PYTHON_UNAVAILABLE'));
-  if(!result.verified)fail(result.code||'WXS_SAVE_FAILED');
-  if(!reused){
-    pending.delete(title);
-    await check();
-    result.viewerClosed=await closeViewer(title,before,state).catch(()=>false);
-  }
-  return result;
+}
+async function saveBody(title,number,click,check,work){
+  return withViewer(title,click,check,async state=>{
+    const result=await new Promise((resolve,reject)=>{
+      const proc=spawn('python',['-I','-B','-X','utf8',path.join(__dirname,'wxs-body.py')],{windowsHide:true,timeout:22000});
+      let raw='';
+      proc.stdout.on('data',b=>raw+=b);
+      proc.stderr.resume();
+      proc.on('error',reject);
+      proc.stdin.on('error',reject);
+      proc.on('close',()=>{try{resolve(JSON.parse(raw));}catch(e){reject(e);}});
+      proc.stdin.end(JSON.stringify({folder:state.folder,desktop:work??state.desktop,title,number,started:state.starts[0],wait:14}));
+    }).catch(()=>fail('WXS_PYTHON_UNAVAILABLE'));
+    if(!result.verified)fail(result.code||'WXS_SAVE_FAILED');
+    return result;
+  });
 }
 async function documentDirectory(title,work){
   if(!title||/[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(title)||/^(con|aux|prn|nul|com\d|lpt\d)(\.|$)/i.test(title))fail('WXS_INVALID_NAME');
@@ -99,4 +104,4 @@ async function documentDirectory(title,work){
   if(!stat.isDirectory()||stat.isSymbolicLink())fail('WXS_INVALID_PATH');
   return dest;
 }
-module.exports={saveBody,documentDirectory,viewer,openOnce,closeViewer};
+module.exports={withViewer,card,saveBody,documentDirectory,viewer,openOnce,closeViewer};

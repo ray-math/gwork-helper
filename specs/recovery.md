@@ -26,3 +26,7 @@
 - HOST_MEMORY_UNAVAILABLE, EDGE_MEMORY_UNAVAILABLE, HOST_RESOURCES_UNAVAILABLE은 실제 실행 자원 오류다. RAM 크기만 보고 업무를 거절하지 않는다. 기존 연결 상태를 먼저 확인하고, 사용자의 앱을 임의로 닫지 않는다. 전송 후 응답이 없으면 같은 건을 조회한 후 판단한다.
 - CERT_LIST_EMPTY는 포털 인증서 목록이 비어 있는 경우다. CERT_SELECTION_REQUIRED는 일치하는 항목을 하나로 정할 수 없는 경우다. 임의 선택하지 않는다.
 - AUTH_NOT_CONFIRMED는 인증 전송 후 로그인 완료가 확인되지 않은 상태다. 암호를 반복 제출하지 않는다. 설치 점검은 설정과 연결을 구분해서 알린다.
+
+에듀파인에서 이 기기의 앱 연결을 계속 허용하겠다고 사용자가 정한 경우에만 설치 루트에서 `./scripts/setup-neis.ps1 -KlefDevice Remember`를 한 번 실행한다. 철회는 `-KlefDevice Forget`이다. 다음 전용 Edge 시작부터 klef.gwe.go.kr의 이 PC 연결에만 적용한다. 외부 앱 실행과 다른 기기 접근은 포함하지 않는다.
+
+에듀파인의 WXSClient 항상 허용 요청은 전용 Edge가 닫힌 상태에서 설치 루트의 `./scripts/setup-neis.ps1 -WxsProtocol Remember`로 한 번 적용한다. 전용 프로필 초기 생성 후 사용하며 철회는 `-WxsProtocol Forget`이다. 서명·연결 프로그램이 다르면 실행하지 않는다. WXS_VIEWER_NOT_READY는 실제 창이 확인되지 않은 상태다. 기존 창과 권한을 확인하기 전 열기를 반복하지 않는다.
