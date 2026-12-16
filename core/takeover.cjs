@@ -161,6 +161,12 @@ function mount({key,initial,origin}){
   badge.addEventListener('click',e=>{
     if(e.isTrusted&&state==='paused')set('idle');
   });
+  const actionable=[
+    'button,input,textarea,select,option,label,a[href],summary,canvas',
+    '[contenteditable]:not([contenteditable=false]),[draggable=true],[tabindex]:not([tabindex="-1"])',
+    '[onclick],[onmousedown],[onpointerdown],[role^="menuitem"]',
+    ...'button link tab option treeitem gridcell row checkbox radio switch slider combobox textbox'.split(' ').map(r=>'[role~="'+r+'"]')
+  ].join(',');
   function input(e){
     if(!e.isTrusted)return;
     if(e.key==='Escape'){set('paused');return;}
@@ -171,6 +177,15 @@ function mount({key,initial,origin}){
       if(state==='busy'&&e.type==='click')approvedClick=true;
       if(state!=='busy'){e.preventDefault();e.stopImmediatePropagation();}
       return;
+    }
+    // Focusing the window or clicking static text is not a handoff.
+    if(['pointerdown','mousedown','click'].includes(e.type)&&e.button===0){
+      // A delegated listener on the whole document does not make the background a button.
+      const active=e.composedPath().some(n=>{
+        if(n.nodeType!==1||n===n.ownerDocument.body||n===n.ownerDocument.documentElement)return false;
+        return n.matches(actionable)||typeof n.onclick==='function'||n.ownerDocument.defaultView?.getComputedStyle(n).cursor==='pointer';
+      });
+      if(!active)return;
     }
     recycling=false;
     if(['input','beforeinput','paste'].includes(e.type))userEdited=true;

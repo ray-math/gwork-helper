@@ -6,15 +6,19 @@
 
 > [https://github.com/ray-math/gwork-helper](https://github.com/ray-math/gwork-helper) 설치해줘
 
+나이스·에듀파인을 쓰는 날에는 하루 한 번 GitHub에서 최신 버전을 확인합니다. 새 버전은 업무 답변 끝에 한 번 안내합니다. 확인이 늦으면 다음 업무에서 표시하며 자동으로 설치하지 않습니다. 별도 상주 프로그램이 없고 업무 자료를 보내지 않습니다. 자동 확인을 끄려면 설치 폴더에 빈 파일 `local/no-update-check`를 만들고, 다시 켜려면 이 파일을 지우세요.
+
+기존 사용자는 설치 폴더에서 **“새 버전 확인해줘”** 또는 **“업데이트해줘”**라고 요청하세요. [GitHub 저장소](https://github.com/ray-math/gwork-helper)에서 Watch → Custom → Releases를 선택하면 새 릴리즈 알림을 받을 수 있습니다.
+
 1. 설치 창이 열리면 본인의 **서명용 인증서**와 만료일을 확인하세요.
 2. 인증서 암호는 채팅에 쓰지 말고 **PC에 뜬 설치 창**에 입력하세요. 암호는 현재 Windows 계정으로 암호화해 이 PC에 저장합니다.
 3. 나이스 로그인과 화면 연결이 확인되면 설치 폴더에서 원하는 업무를 말하세요.
 
-직접 설치하려면 [최신 ZIP 내려받기](https://github.com/ray-math/gwork-helper/releases/download/v0.2.3/gwork-helper-v0.2.3.zip) → 압축 풀기 → `gwork-helper.cmd` 실행 순서로 진행하세요. [처음 설치할 때 자주 묻는 내용](specs/setup.md)
+직접 설치하려면 [최신 ZIP 내려받기](https://github.com/ray-math/gwork-helper/releases/download/v0.2.4/gwork-helper-v0.2.4.zip) → 압축 풀기 → `gwork-helper.cmd` 실행 순서로 진행하세요. [처음 설치할 때 자주 묻는 내용](specs/setup.md)
 
 ## 어떤 일을 맡길 수 있나요?
 
-**나이스와 공문 화면을 함께 보며 작업하세요.** 전용 Edge에서 AI가 처리하는 과정을 볼 수 있습니다. 선생님이 작업 화면을 클릭하면 해당 탭의 AI 작업이 멈춥니다. 직접 확인하거나 수정한 뒤 **AI에게 맡기기**를 누르면 현재 화면에서 이어갈 수 있습니다. 별도 기안기 창에는 이 기능이 적용되지 않습니다.
+**나이스와 공문 화면을 함께 보며 작업하세요.** 전용 Edge에서 AI가 처리하는 과정을 볼 수 있습니다. 빈 곳이나 일반 문구를 클릭해도 작업이 이어집니다. 버튼·메뉴·입력칸을 누르거나 Esc를 누르면 해당 탭의 AI 작업이 멈춥니다. 직접 확인하거나 수정한 뒤 **AI에게 맡기기**를 누르면 현재 화면에서 이어갈 수 있습니다. 별도 기안기 창에는 이 기능이 적용되지 않습니다.
 
 | 시스템 | 조회 | 작성 | 수정 | 저장 | 상신·결재·발송 |
 |---|:---:|:---:|:---:|:---:|:---:|
@@ -53,9 +57,14 @@ ZIP을 이미 풀었다면 그 폴더에서 설치해줘라고 요청하거나 g
 
 ## 관리
 
-전용 Edge를 닫고 설치 폴더에서 요청한다. 업데이트는 GitHub 설치 시 기억한 배포처를 사용한다. ZIP 설치 시 최초 한 번 -Repository owner/repo를 추가한다. 수정된 배포 파일이 있으면 덮어쓰지 않는다.
+전용 Edge를 닫고 설치 폴더에서 “업데이트해줘”라고 요청하세요. 버전 확인은 창을 닫지 않아도 됩니다. `Check`는 GitHub 최신 버전만 확인하고 설치하지 않습니다.
+
+- 개인 지침은 `local/rules.md`에 적고 개인 기능은 같은 폴더에 별도 파일로 둡니다. 필요한 업무와 호출 방법을 지침에 기록하면 Codex와 Claude가 해당 업무에만 사용합니다. 이 폴더는 업데이트·초기화·프로그램 삭제 후에도 남습니다.
+- v0.2.3 이하에서 기본 파일을 수정해 업데이트가 막히면, 새 공식 ZIP의 SHA-256을 확인하고 **기존 폴더와 분리해서** 풉니다. 새 폴더에서 `./scripts/maintain.ps1 Update -Target "기존 설치 폴더의 전체 경로"`를 실행합니다. 기존 폴더에 직접 압축을 풀면 수정 내용이 사라질 수 있습니다.
+- 원본 뒤에 추가한 AGENTS.md·CLAUDE.md 지침은 원본 일치가 확인되면 개인 지침으로 옮깁니다. 배포 원본이 같은 기존 CJS·Python 업무 코드는 유지합니다. 관리 도구는 제외합니다. 그 외 수정과 이름 충돌은 `local/previous-버전-식별자/`에 원본을 보관하고 새 기본 파일을 적용합니다. ‘검토 필요’로 표시된 기능은 백업과 새 기본 파일을 대조해 개인 도구로 분리하고 검증한 후 사용하세요.
 
 ~~~powershell
+./scripts/maintain.ps1 -Action Check
 ./scripts/maintain.ps1 -Action Update
 ./scripts/maintain.ps1 -Action Reset -Apply
 ./scripts/maintain.ps1 -Action Remove -Apply

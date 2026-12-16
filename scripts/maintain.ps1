@@ -1,10 +1,16 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('Install','Update','Reset','Remove')]$Action,[string]$Repository,[switch]$Apply)
+param([Parameter(Mandatory)][ValidateSet('Install','Update','Check','Reset','Remove')]$Action,[string]$Repository,[switch]$Apply,[string]$Target)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
+$bundle=$root
+if($Target){
+ if($Action -ne 'Update' -or !(Test-Path -LiteralPath $Target -PathType Container)){throw '기존 설치 폴더가 필요합니다.'}
+ $root=(Get-Item -LiteralPath $Target).FullName
+ if((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint){throw '연결된 설치 폴더입니다.'}
+}
 if($Action -eq 'Install'){$root=Join-Path $env:LOCALAPPDATA 'Programs\GworkHelper'}
 $source=Join-Path $root '.gwork-source'
-if($Action -ne 'Install'){
+if($Action -notin 'Install','Check'){
  . (Join-Path $PSScriptRoot 'node-runtime.ps1')
  $node=Resolve-NeisNode
  $manager=Join-Path $PSScriptRoot 'manage.cjs'
@@ -37,15 +43,35 @@ if(Test-Path -LiteralPath $source){
  if($Repository -and $Repository -ne $saved){throw '기존 배포처와 다릅니다.'}
  $Repository=$saved
 }
+function Complete-GworkUpdate {
+ & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\install-gwork.ps1') -PrepareOnly
+ if($LASTEXITCODE){throw '파일 갱신 후 실행 환경 준비 실패. Update를 다시 실행하세요.'}
+}
+if($Target){
+ $version=(Get-Content -LiteralPath (Join-Path $bundle 'distribution.json') -Raw -Encoding UTF8|ConvertFrom-Json).version
+ $old=(Get-Content -LiteralPath (Join-Path $root 'distribution.json') -Raw -Encoding UTF8|ConvertFrom-Json).version
+ if([version]$old -ge [version]$version){throw '기존 버전보다 새 배포본을 선택하세요.'}
+ & $node $manager Update $bundle $root
+ if($LASTEXITCODE){throw '이전 중단. 전용 창과 설치 폴더를 확인하세요.'}
+ if($Repository -and !(Test-Path -LiteralPath $source) -and $Repository -match '^[\w-]+/[\w.-]+$'){[IO.File]::WriteAllText($source,$Repository)}
+ Complete-GworkUpdate
+ Write-Output "Gwork $version 완료"
+ return
+}
+if(!$Repository -and $Action -in 'Check','Update'){$Repository='ray-math/gwork-helper'}
 if($Repository -notmatch '^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*$'){throw 'GitHub owner/repo 필요'}
 if($Action -eq 'Install' -and (Test-Path -LiteralPath $root)){throw '기존 설치에서 Update를 실행하세요.'}
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 $r=Invoke-RestMethod "https://api.github.com/repos/$Repository/releases/latest"
 if($r.tag_name -cnotmatch '^v(\d+\.\d+\.\d+)$'){throw '릴리즈 버전 오류'}
 $version=$Matches[1]
-if($Action -eq 'Update'){
+if($Action -in 'Update','Check'){
  $old=(Get-Content -LiteralPath (Join-Path $root 'distribution.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
- if([version]$old -ge [version]$version){Write-Output "현재 버전 $old";return}
+ if([version]$old -ge [version]$version){
+  if($Action -eq 'Update'){Complete-GworkUpdate}
+  Write-Output "현재 버전 $old";return
+ }
+ if($Action -eq 'Check'){Write-Output "Gwork $old → $version 업데이트 가능 https://github.com/$Repository/releases/latest";return}
 }
 $a=@($r.assets | Where-Object name -eq 'gwork-helper.zip')
 $url="https://github.com/$Repository/releases/download/v$version/gwork-helper.zip"
@@ -66,14 +92,14 @@ try{
   $null=[IO.Directory]::CreateDirectory((Split-Path $root -Parent))
   [IO.Directory]::Move($stage,$root)
  }else{
-  & $node $manager Update $stage
+  & $node (Join-Path $stage 'scripts/manage.cjs') Update $stage $root
   if($LASTEXITCODE){throw '업데이트 중단. 전용 창과 변경된 파일을 확인하세요.'}
  }
  if(!(Test-Path -LiteralPath $source)){[IO.File]::WriteAllText($source,$Repository)}
 }finally{
  if((Split-Path $tmp -Leaf) -match '^[a-f0-9]{32}$' -and [IO.Path]::GetFullPath($tmp).StartsWith([IO.Path]::GetTempPath())){Remove-Item -LiteralPath $tmp -Recurse -Force}
 }
-$opts=@();if($Action -eq 'Update'){$opts+='-PrepareOnly'}
-& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\install-gwork.ps1') @opts
+if($Action -eq 'Update'){Complete-GworkUpdate;Write-Output "Gwork $version 완료";return}
+& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\install-gwork.ps1')
 if($LASTEXITCODE){throw '프로그램 파일 적용 후 설치가 끝나지 않았습니다. 설치 폴더에서 설치를 다시 실행하세요.'}
 Write-Output "Gwork $version 완료"

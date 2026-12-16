@@ -380,7 +380,14 @@ async function cli(args,ready){
     return dispatch(winner);
   }
 }
-if(require.main===module)cli(process.argv.slice(2)).catch(e=>({
+if(require.main===module){
+const command=process.argv[2];
+const work=['lookup','batch','multi','prepare','act','main-act','portal','edufine','tab','draft-check'].includes(command);
+let notices;
+if(work||['connect','show-main','show-portal'].includes(command)){
+  try{notices=require('./update-notice.cjs');notices.start();}catch{}
+}
+cli(process.argv.slice(2)).catch(e=>({
   ok:false,code:e.safeCode||(/^[A-Z_]+$/.test(e.code||'')?e.code:'SESSION_UNAVAILABLE')
 })).then(result=>{
   if(process.argv[2]==='lookup'){
@@ -397,7 +404,12 @@ if(require.main===module)cli(process.argv.slice(2)).catch(e=>({
     }[result.code];
     if(hint)result.hint=hint;
   }
+  if(work&&result.ok&&!result.needsInspection&&!result.code&&!Array.isArray(result)){
+    const version=notices?.take();
+    if(version)result.updateAvailable=version;
+  }
   console.log(JSON.stringify(result));
   if(result.ok===false)process.exitCode=1;
 });
+}
 module.exports={cli,waitForSession,taskInput,lookup,lookupSession};

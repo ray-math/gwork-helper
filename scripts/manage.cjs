@@ -13,6 +13,20 @@ function safe(base,relative){
   }
   return p;
 }
+// Recover additions only when the original prefix exactly matches the old release.
+function addedRules(bytes,expected){
+  if(!expected||bytes.length>262144)return '';
+  const text=bytes.toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');
+  if(text.includes('\uFFFD'))return '';
+  for(const newline of ['\n','\r\n']){
+    const h=crypto.createHash('sha256');
+    for(const m of text.matchAll(/[^\n]*\n/g)){
+      h.update(m[0].slice(0,-1)+newline);
+      if(h.copy().digest('hex')===expected)return text.slice(m.index+m[0].length).trim();
+    }
+  }
+  return '';
+}
 function manage(root,op,stage,local=process.env.LOCALAPPDATA){
   const file=k=>safe(root,k),priv=k=>file('private/'+k);
   const manifest=file('distribution.json'),old=read(manifest);
@@ -26,24 +40,60 @@ function manage(root,op,stage,local=process.env.LOCALAPPDATA){
   const managed=k=>/^(?:(?:scripts|services|skills|core|specs)\/|(?:package\.json|pnpm-lock\.yaml|gwork-helper\.cmd|AGENTS\.md|CLAUDE\.md|USER_GUIDE\.md|README\.md)$)/.test(k);
   const keys=Object.keys(old.files);
   check(keys.includes('scripts/manage.cjs'));
-  if(op!=='Reset')for(const k of keys)check(managed(k)&&(!fs.existsSync(file(k))||hash(file(k))===old.files[k]));
+  if(op==='Remove')for(const k of keys)check(managed(k)&&(!fs.existsSync(file(k))||hash(file(k))===old.files[k]));
   if(op==='Update'){
     const next=read(safe(stage,'distribution.json'));
-    check(read(safe(stage,'package.json')).version===next.version);
-    for(const [k,v] of Object.entries(next.files)){
-      check(managed(k)&&hash(safe(stage,k))===v&&(!fs.existsSync(file(k))||keys.includes(k)));
+    const version=/^\d+\.\d+\.\d+$/;
+    check(version.test(old.version)&&version.test(next.version));
+    check(['package.json','scripts/install-gwork.ps1','scripts/maintain.ps1'].every(k=>Object.hasOwn(next.files,k)));
+    const dirs=[root,stage].map(p=>fs.realpathSync(p).toLowerCase()+path.sep);
+    check(!dirs[0].startsWith(dirs[1])&&!dirs[1].startsWith(dirs[0]));
+    const pkg=read(safe(stage,'package.json'));
+    check(pkg.name==='gwork-helper'&&pkg.version===next.version&&Object.hasOwn(next.files,'scripts/manage.cjs'));
+    const all=[...new Set([...keys,...Object.keys(next.files)])];
+    check(new Set(all.map(k=>k.toLowerCase())).size===all.length);
+    const changed=[],retained=[];
+    for(const k of all){
+      check(managed(k)&&!k.split('/').some(part=>part.endsWith('.')));
+      const dst=file(k);
+      if(Object.hasOwn(next.files,k))check(hash(safe(stage,k))===next.files[k]);
+      if(fs.existsSync(dst)&&hash(dst)!==old.files[k]){
+        // Never run a backup. Existing tools can stay in place only on an identical upstream base.
+        if(old.files[k]&&old.files[k]===next.files[k]&&/\.(cjs|py)$/.test(k)&&k!=='scripts/manage.cjs')retained.push(k);
+        else changed.push(k);
+      }
+    }
+    const backup='local/previous-'+old.version+'-'+crypto.randomUUID();
+    const rules=file('local/rules.md'),review=[],imported=[];
+    let extra='';
+    for(const k of changed){
+      const dst=file(backup+'/'+k+'.bak');
+      fs.mkdirSync(path.dirname(dst),{recursive:true});
+      fs.copyFileSync(file(k),dst,fs.constants.COPYFILE_EXCL);
+      check(hash(dst)===hash(file(k)));
+      const addition=['AGENTS.md','CLAUDE.md'].includes(k)?addedRules(fs.readFileSync(dst),old.files[k]):'';
+      if(addition){
+        imported.push(k);
+        if(!extra.includes(addition)&&!(fs.existsSync(rules)&&fs.readFileSync(rules,'utf8').includes(addition)))extra+='\n\n'+addition+'\n';
+      }else review.push(k);
     }
     const undo=new Map();
     try{
-      for(const k of new Set([...keys,...Object.keys(next.files),'distribution.json'])){
+      if(extra){
+        undo.set(rules,fs.existsSync(rules)?fs.readFileSync(rules):null);
+        fs.appendFileSync(rules,extra);
+      }
+      for(const k of [...all,'distribution.json']){
+        if(retained.includes(k))continue;
         const dst=file(k);
+        if(k!=='distribution.json'&&fs.existsSync(dst))check(hash(dst)===(changed.includes(k)?hash(file(backup+'/'+k+'.bak')):old.files[k]));
         undo.set(dst,fs.existsSync(dst)?fs.readFileSync(dst):null);
         if(k!=='distribution.json'&&!Object.hasOwn(next.files,k)){fs.rmSync(dst,{force:true});continue;}
         fs.mkdirSync(path.dirname(dst),{recursive:true});
         fs.copyFileSync(safe(stage,k),dst);
       }
     }catch(e){for(const [dst,data] of undo)data?fs.writeFileSync(dst,data):fs.rmSync(dst,{force:true});throw e;}
-    return;
+    return changed.length||retained.length?{backup:changed.length?backup:null,imported,review,retained}:null;
   }
   const profile=priv('profile.json');
   if(fs.existsSync(profile)){
@@ -59,7 +109,7 @@ function manage(root,op,stage,local=process.env.LOCALAPPDATA){
   }
   if(fs.existsSync(file('private')))for(const name of fs.readdirSync(file('private')))
     if(/^[0-9a-f]{32}\.dpapi$/i.test(name))fs.unlinkSync(priv(name));
-  for(const k of ['login-secret.dpapi','consent.json','edge-profile.json','navigation-history.json','runner.lock','headless-session-quarantine.json','profile.json'])
+  for(const k of ['update-notice.json','login-secret.dpapi','consent.json','edge-profile.json','navigation-history.json','runner.lock','headless-session-quarantine.json','profile.json'])
     fs.rmSync(priv(k),{force:true});
   if(op==='Remove'){
     const deps=file('node_modules');
@@ -73,4 +123,15 @@ function manage(root,op,stage,local=process.env.LOCALAPPDATA){
   }
 }
 module.exports={manage};
-if(require.main===module)manage(path.resolve(__dirname,'..'),process.argv[2],process.argv[3]);
+if(require.main===module){
+  const [, ,op,stage,target]=process.argv;
+  const here=path.resolve(__dirname,'..');
+  if(target)check(op==='Update'&&path.resolve(stage)===here&&path.isAbsolute(target));
+  const report=manage(target||here,op,stage);
+  if(report){
+    if(report.backup)console.log('개인 수정 원본 보관 '+report.backup);
+    if(report.retained.length)console.log('배포 원본 동일 · 기존 코드 유지 '+report.retained.join(', '));
+    if(report.imported.length)console.log('local/rules.md 반영 '+report.imported.join(', '));
+    if(report.review.length)console.log('검토 필요 · 자동 적용하지 않은 수정 '+report.review.join(', '));
+  }
+}
