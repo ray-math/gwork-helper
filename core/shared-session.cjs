@@ -1,0 +1,352 @@
+'use strict';
+const net=require('node:net'),fs=require('node:fs'),crypto=require('node:crypto');
+const {observeNavigation,lookupRoute,rememberRoute}=require('../scripts/navigation-history.cjs');
+const fail=safeCode=>{throw Object.assign(new Error(safeCode),{safeCode});};
+const errorResult=e=>({ok:false,code:e.safeCode||'SESSION_UNAVAILABLE'});
+// Removing only the cache entry leaves every previous adapter and its
+// dependencies reachable through this long-running host's children array.
+function unloadAdapter(file){
+  const index=module.children.indexOf(require.cache[file]);
+  if(index!==-1)module.children.splice(index,1);
+  delete require.cache[file];
+}
+
+// One request per connection. Publish the random pipe and its key only in the
+// current Windows user's protected runs directory, after binding succeeds.
+function receive(socket,max,handle){
+  let data='';
+  socket.setEncoding('utf8');
+  socket.setTimeout(190000,()=>socket.destroy());
+  socket.on('data',function collect(chunk){
+    data+=chunk;
+    if(Buffer.byteLength(data)>max)return socket.destroy();
+    if(!data.includes('\n'))return;
+    socket.off('data',collect);
+    try{handle(JSON.parse(data));}catch{socket.destroy();}
+  });
+}
+async function listen(file,dispatch){
+  const pipe='\\\\.\\pipe\\gwork-'+crypto.randomUUID();
+  const key=crypto.randomBytes(32).toString('hex');
+  const sockets=new Set();
+  const server=net.createServer(socket=>{
+    sockets.add(socket);
+    socket.on('close',()=>sockets.delete(socket));
+    socket.on('error',()=>socket.destroy());
+    receive(socket,40000,({auth,command,input})=>{
+      if(auth!==key)return socket.destroy();
+      Promise.resolve().then(()=>dispatch(command,input,()=>socket.destroyed))
+        .catch(errorResult).then(result=>socket.end(JSON.stringify(result)+'\n'));
+    });
+  });
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(pipe,resolve));
+  try{fs.writeFileSync(file,JSON.stringify({pipe,key}),{flag:'wx'});}
+  catch(e){server.close();throw e;}
+  return ()=>{
+    server.close();
+    for(const socket of sockets)socket.destroy();
+    fs.unlinkSync(file);
+  };
+}
+function send(file,command,input){
+  const {pipe,key}=JSON.parse(fs.readFileSync(file,'utf8'));
+  if(!/^\\\\\.\\pipe\\gwork-[\da-f-]{36}$/.test(pipe)||!/^[\da-f]{64}$/.test(key))fail('SESSION_ADDRESS_INVALID');
+  return new Promise((resolve,reject)=>{
+    const socket=net.createConnection(pipe,()=>socket.write(JSON.stringify({auth:key,command,input})+'\n'));
+    const lost=()=>reject(Object.assign(new Error(),{safeCode:'SESSION_CONNECTION_LOST'}));
+    socket.on('error',lost).on('close',lost);
+    receive(socket,2000000,result=>{resolve(result);socket.end();});
+  });
+}
+function controller(session,control,config){
+  let main=session.main&&pageController(session,control,config),connecting;
+  async function ensureMain(){
+    const page=await session.openNeis();
+    const guard=await require('./takeover.cjs').installTakeover(page);
+    await require('../scripts/track-navigation.cjs').track(page,config.root,config.runId).initialize();
+    main=pageController(session,guard,config);
+    page.once('close',()=>{main=null;});
+  }
+  const lanes=new Map(), idle=new Map(), opening=new Set(), services=new Set();
+  let created=0,reused=0,retired=0,closed=0,reclaimed=0;
+  const expired=new Set();
+  const readyPanels=new WeakMap();
+  let panelHits=0;
+  async function samePanel(page,topic){
+    const last=readyPanels.get(page);
+    if(!last||last.topic!==topic||Date.now()-last.at>300000||
+      new Date(last.at+32400000).getUTCDate()!==new Date(Date.now()+32400000).getUTCDate())return false;
+    const panel=page.getByRole('tabpanel',{name:'선택됨, '+topic,exact:true}).filter({visible:true});
+    return await panel.count()===1&&await page.getByRole('button',{name:'로그아웃',exact:true}).first().isVisible();
+  }
+  const taskUrl='https://gwe.neis.go.kr/jsp/main.jsp';
+  const available=p=>!p.isClosed()&&p.url().split('#')[0]===taskUrl;
+  // A transient loading mask must not orphan a completed AI page.
+  const pending=new Map();
+  function defer(page,guard,delay=300){
+    if(!available(page)||pending.has(page))return;
+    const timer=setTimeout(async()=>{
+      pending.delete(page);
+      if(!available(page))return;
+      const state=await guard.canRetire();
+      if(state==='loading')defer(page,guard,Math.min(delay*3,15000));
+      else if(state==='idle')await release({page,guard},true);
+    },delay);
+    pending.set(page,timer.unref());
+  }
+  // Keep one warm AI tab. Reserve the oldest before yielding to any
+  // concurrent start. Check ownership on that page again before closing.
+  async function release({page,guard},older=false){
+    if(!available(page))return;
+    idle.set(page,guard);
+    if(idle.size<2)return;
+    const [old,owner]=older?[page,guard]:idle.entries().next().value;
+    idle.delete(old);
+    const state=await owner.canRetire?.();
+    if(state==='loading')defer(old,owner);
+    if(state==='idle'&&available(old)){
+      await old.close().catch(()=>{});
+      if(old.isClosed())retired++;
+      else defer(old,owner);
+    }
+  }
+  // An abandoned read may return to the pool. Never resume its old steps on a new page.
+  function arm(id,lane){
+    if(lanes.get(id)!==lane||!lane.managed||lane.running)return;
+    clearTimeout(lane.timer);
+    const timer=lane.timer=setTimeout(async()=>{
+      if(!available(lane.page))return;
+      const state=await lane.guard.expireRead();
+      if(lanes.get(id)!==lane||lane.timer!==timer)return;
+      if(state!=='idle'){arm(id,lane);return;}
+      lanes.delete(id);
+      expired.add(id);
+      reclaimed++;
+      if(!lane.edited)await release(lane,true);
+    },config.readIdleMs??300000);
+    timer.unref();
+  }
+  return async (command,input,disconnected=()=>false)=>{
+    if(command==='portal'||command==='edufine'){
+      const start=performance.now();
+      // Starting Edufine uses the portal page too. Existing pages have distinct locks.
+      const launch=command==='edufine'&&!session.context.pages().some(p=>p.url().startsWith('https://klef.gwe.go.kr/'));
+      const locks=launch?['portal','edufine']:[command];
+      if(locks.some(k=>services.has(k)))fail('SESSION_BUSY');
+      locks.forEach(k=>services.add(k));
+      try{
+        const file=require.resolve('../scripts/portal-actions.cjs');
+        unloadAdapter(file);
+        const result=await require(file).run(session,command,input,{outputDir:config.outputDir,disconnected});
+        return {...result,elapsedMs:Math.round(performance.now()-start)};
+      }finally{locks.forEach(k=>services.delete(k));}
+    }
+    if(command==='status')return {...(main?await main(command,input,disconnected):
+      {ok:true,connected:true,state:await control.state(),portalOnly:true}),
+      tabs:{open:created-closed,assigned:lanes.size,opening:opening.size,idle:idle.size,pending:pending.size,created,reused,retired,reclaimed,panelHits}};
+    if(command==='connect')return {ok:true,connected:true,reused:true};
+    const tab=command==='tab'?validateTab(input):null;
+    if(!main){
+      if(!['tab','show-main','act'].includes(command))fail('SESSION_NOT_READY');
+      if(tab&&!['open','start'].includes(tab.action)&&!tab.auto)fail('TAB_NOT_OPEN');
+      if(disconnected())fail('SESSION_CONNECTION_LOST');
+      connecting??=ensureMain().finally(()=>{connecting=null;});
+      await connecting;
+    }
+    if(command!=='tab')return main(command,input,disconnected);
+    const {id,action,request,topic,auto,verified}=tab;
+    const managed=action==='start'||auto;
+    const existing=lanes.get(id);
+    if(existing){
+      if(action==='open')return {ok:true,id,reused:true};
+      if(managed&&(!existing.topic||(topic&&existing.topic!==topic)))fail('TASK_ACTIVE');
+      if(action==='act'&&request.modify)existing.edited=true;
+      const result=await existing.run(action,action==='finish'?verified:request,disconnected);
+      if(action==='finish'&&lanes.get(id)===existing){
+        clearTimeout(existing.timer);
+        lanes.delete(id);
+        if(existing.conditions&&verified&&!existing.edited&&result.state==='idle'&&result.saved)
+          readyPanels.set(existing.page,{topic:existing.topic,at:existing.loaded});
+        if(result.state==='idle'&&(!existing.edited||verified))await release(existing);
+      }
+      return {...result,id,...(action==='start'?{reused:true}:{})};
+    }
+    if(opening.has(id))fail('SESSION_BUSY');
+    if(auto&&expired.has(id))fail('TASK_EXPIRED');
+    if(action!=='open'&&!managed)fail('TAB_NOT_OPEN');
+    if(lanes.size+opening.size>=3)fail('TAB_LIMIT');
+    opening.add(id);
+    let page,recycled=false,warm=false,loaded=Date.now();
+    try{
+      const u=new URL(session.main.url());
+      if(u.origin!=='https://gwe.neis.go.kr'||u.pathname!=='/jsp/main.jsp'||disconnected())fail('SESSION_NOT_READY');
+      const navigation={waitUntil:'domcontentloaded',timeout:12000};
+      // Reserve before awaiting so simultaneous chats cannot claim the same page.
+      for(const [candidate,guard] of idle){
+        idle.delete(candidate);
+        if(!available(candidate))continue;
+        const canRead=input.conditions&&await samePanel(candidate,topic).catch(()=>false);
+        const state=canRead?await guard.canRetire():await guard.prepareReuse();
+        if(state==='loading')defer(candidate,guard);
+        if(state!=='idle')continue;
+        if(disconnected()){await release({page:candidate,guard});fail('SESSION_CONNECTION_LOST');}
+        page=candidate;
+        recycled=true;
+        if(canRead){
+          loaded=readyPanels.get(page).at;
+          warm=true;
+          panelHits++;
+        }else await page.reload(navigation);
+        readyPanels.delete(page);
+        reused++;
+        break;
+      }
+      if(disconnected())fail('SESSION_CONNECTION_LOST');
+      if(!page){
+        page=await (session.taskPage?session.taskPage():session.context.newPage());
+        created++;
+        page.once('close',()=>{
+          closed++;
+          clearTimeout(pending.get(page));
+          pending.delete(page);
+          idle.delete(page);
+          for(const [key,lane] of lanes)if(lane.page===page){clearTimeout(lane.timer);lanes.delete(key);}
+        });
+        await page.goto(u.origin+u.pathname,navigation);
+      }
+      if(new URL(page.url()).origin!==u.origin||new URL(page.url()).pathname!==u.pathname)fail('TAB_LOGIN_REQUIRED');
+      await page.getByRole('button',{name:'로그아웃',exact:true}).first().waitFor({timeout:6000});
+      if(disconnected())fail('SESSION_CONNECTION_LOST');
+      const guard=await require('./takeover.cjs').installTakeover(page);
+      const lane={page,guard,managed,running:0,topic:topic||'_default',edited:!!request?.modify,conditions:input.conditions,loaded};
+      const run=pageController({...session,main:page,showMain:()=>session.showPage(page)},guard,{...config,topic:lane.topic,warm});
+      lane.run=async(...args)=>{
+        clearTimeout(lane.timer);
+        lane.timer=null;
+        lane.running++;
+        try{return await run(...args);}
+        finally{lane.running--;arm(id,lane);}
+      };
+      expired.delete(id);
+      lanes.set(id,lane);
+      if(managed)return lane.run(action,request,disconnected).then(result=>({...result,id,reused:false,...(recycled?{recycled:true}:{})}));
+      await guard.startTask();
+      return {ok:true,id,reused:false,...(recycled?{recycled:true}:{})};
+    }catch(e){
+      if(page&&!page.isClosed()){
+        if(!recycled)await page.close().catch(()=>{});
+        else defer(page,await require('./takeover.cjs').installTakeover(page));
+      }
+      fail(e.safeCode||'TAB_NOT_READY');
+    }finally{opening.delete(id);}
+  };
+}
+function validateTab(input){
+  if(!input||typeof input.id!=='string'||!/^[a-zA-Z0-9가-힣_-]{1,32}$/.test(input.id)||
+    !['open','status','pause','resume','act','start','finish'].includes(input.action)||
+    Object.keys(input).some(k=>!['id','action','request','topic','auto','verified','conditions'].includes(k))||
+    (input.conditions!==undefined&&(input.action!=='start'||input.conditions!==true))||
+    (input.action==='start'?typeof input.topic!=='string'||!input.topic.trim()||input.topic.length>64||input.topic.trim()!==input.topic||/[\x00-\x1f]/.test(input.topic):input.topic!==undefined)||
+    (input.auto!==undefined&&(input.action!=='act'||input.auto!==true))||
+    (input.verified!==undefined&&(input.action!=='finish'||typeof input.verified!=='boolean')))fail('TAB_INPUT_INVALID');
+  if(input.action==='act')return {...input,request:require('../services/neis/screen-actions.cjs').validateActions(input.request)};
+  if(input.request!==undefined)fail('TAB_INPUT_INVALID');
+  return input;
+}
+let moduleVersion;
+function pageController(session,control,{root,runId,outputDir,topic,warm}){
+  const page=session.main;
+  const route=[],fields=[];
+  let busy=false, navigationPending=false, finished=false;
+  // Focus the NEIS page that owns the decision. The watcher never accepts it.
+  let watching=false;
+  async function watchForDecision(){
+    if(watching||!control.attention)return;
+    watching=true;
+    try{
+      const dialog=page.getByRole('dialog').or(page.getByRole('alertdialog'))
+        .filter({has:page.getByRole('button',{name:/^(확인|예|아니오|동의|계속)$/})}).first();
+      await dialog.waitFor({state:'visible',timeout:6500});
+      if(finished||busy||await control.state()!=='idle'||!await dialog.isVisible())return;
+      const url=new URL(page.url());
+      if(url.origin!=='https://gwe.neis.go.kr'||!['/jsp/main.jsp','/'].includes(url.pathname))return;
+      if(!finished&&await control.attention()==='paused')await session.showMain();
+    }catch(error){
+      if(error.name!=='TimeoutError'&&!page.isClosed())console.warn('NEIS_ATTENTION_UNAVAILABLE');
+    }finally{watching=false;}
+  }
+  async function ready(){
+    const url=new URL(page.url());
+    if(url.origin!=='https://gwe.neis.go.kr'||!['/jsp/main.jsp','/'].includes(url.pathname))fail('SESSION_EXPIRED');
+    const signOut=page.getByRole('button',{name:'로그아웃',exact:true}).first();
+    if(!await signOut.isVisible()){
+      await signOut.waitFor({state:'visible',timeout:1500}).catch(()=>fail('SESSION_NOT_READY'));
+      if(page.url()!==url.href)fail('SESSION_NOT_READY');
+    }
+  }
+  return async (command,input,disconnected=()=>false)=>{
+    if(command==='show-main'){await session.showMain();return {ok:true,reused:true};}
+    if(command==='pause'){await control.pause();return {ok:true,state:'paused'};}
+    const started=performance.now();
+    if(command==='status'){
+      await ready();
+      const state=await control.state();
+      return {ok:true,connected:true,state,...(state==='paused'&&control.reason?{reason:await control.reason()}:{})};
+    }
+    if(busy)fail('SESSION_BUSY');
+    busy=true;
+    try{
+      if(command!=='finish')await ready();
+      if(command==='resume'){await control.resume();return {ok:true,state:await control.state()};}
+      if(topic&&command==='finish'){
+        const state=await control.finishTask();
+        finished=true;
+        const saved=state==='idle'&&input===true&&topic!=='_default'&&rememberRoute({root,topic,steps:route}).length>0;
+        if(saved&&fields.length)require('../scripts/form-memory.cjs').saveForm({root,topic,steps:fields});
+        return {ok:true,state,saved};
+      }
+      if(topic&&(command==='act'||command==='start')){
+        if(disconnected())fail('SESSION_CONNECTION_LOST');
+        if(await control.startTask()!=='idle')fail('MANUAL_CONTROL');
+        if(command==='start'){
+          const steps=lookupRoute({root,topic});
+          if(warm&&!route.length)route.push(...steps);
+          return {ok:true,route:steps,fields:require('../scripts/form-memory.cjs').loadForm({root,topic}),...(warm?{warm:true}:{})};
+        }
+      }
+      if(command!=='act')fail('UNKNOWN_COMMAND');
+      await control.begin();
+      try{
+        let first=true;
+        const beforeStep=async()=>{
+          if(disconnected())fail('SESSION_CONNECTION_LOST');
+          if(first){first=false;await control.beforeStep();}
+          else await Promise.all([ready(),control.beforeStep()]);
+        };
+        // Pick up common control fixes without a second certificate login.
+        const modulePath=require.resolve('../services/neis/screen-actions.cjs');
+        const version=fs.statSync(modulePath).mtimeMs;
+        if(version!==moduleVersion){unloadAdapter(modulePath);moduleVersion=version;}
+        const result=await require(modulePath).runActions(page,input,{outputDir,beforeStep,taskManaged:true});
+        const menus=input.steps.filter(s=>s.op==='click'&&!s.row&&!s.within);
+        if((navigationPending||menus.some(s=>s.role!=='button'||/메뉴/.test(s.name))||input.steps.some(s=>s.op==='inspect'&&!s.contains&&!s.within))&&await control.state()==='busy'){
+          const update=await observeNavigation(page,{root,runId,initial:true});
+          navigationPending=!!update.error;
+          if(update.changes?.length)result.menuChanges=update.changes;
+        }
+        // A pause followed by an immediate hand-back leaves this older request
+        // idle, not busy. Do not report its potentially stale reads as current.
+        if(await control.state()!=='busy')return {...result,ok:false,code:'MANUAL_CONTROL'};
+        if(result.ok&&topic&&topic!=='_default'){
+          fields.push(...require('../scripts/form-memory.cjs').hints(input.steps,result.results));
+          fields.splice(0,Math.max(0,fields.length-24));
+          route.push(...menus);
+          route.splice(0,Math.max(0,route.length-24));
+        }
+        return {...result,elapsedMs:Math.round(performance.now()-started)};
+      }finally{await control.end();
+        if(input.steps.some(s=>require('../services/neis/screen-actions.cjs').watchDecision(s.op))&&!disconnected())setImmediate(()=>void watchForDecision());}
+    }finally{busy=false;}
+  };
+}
+module.exports={controller,listen,send,validateTab};

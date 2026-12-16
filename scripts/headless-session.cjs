@@ -1,0 +1,282 @@
+'use strict';
+// The optional dedicated Edge profile remembers site choices, never a personal profile.
+const path=require('node:path'),fs=require('node:fs');
+const {createRequire}=require('node:module');
+const root=path.resolve(__dirname,'..'),repo=createRequire(path.join(root,'package.json'));
+const {chromium}=repo('playwright');
+const PORTAL='https://gwe.eduptl.kr',NEIS='https://gwe.neis.go.kr';
+const fail=code=>{throw Object.assign(new Error(code),{safeCode:code});};
+const visible=l=>l.filter({visible:true});
+async function one(l,code){if(await l.count()!==1)fail(code);return l;}
+async function certificateRow(portal,owner,cert){
+  const rows=visible(portal.locator('#kc_cert_list tbody tr'));
+  if(!/^[가-힣]{2,8}$/.test(owner))fail('CERT_SELECTION_REQUIRED');
+  // Match a whole cell, not a substring of an unrelated name or issuer.
+  let row=rows.filter({has:portal.locator('td:visible').filter({hasText:new RegExp('^\\s*'+owner+'\\s*$')})});
+  if(cert){
+    if(!/^[A-F0-9]{40}$/i.test(cert.id)||!/^\d{4}-\d{2}-\d{2}$/.test(cert.expires))
+      fail('CERT_SELECTION_REQUIRED');
+    const [year,month,day]=cert.expires.split('-');
+    const expiry=new RegExp('^\\s*'+year+'[./-]0?'+Number(month)+'[./-]0?'+Number(day)+'(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?\\s*$');
+    row=row.filter({has:portal.locator('td:visible').filter({hasText:expiry})});
+  }
+  try{await row.first().waitFor({state:'visible',timeout:7000});}
+  catch(error){
+    if(error.name!=='TimeoutError')throw error;
+    fail(await rows.count()?'CERT_SELECTION_REQUIRED':'CERT_LIST_EMPTY');
+  }
+  if(cert){
+    // Prefer an exposed fingerprint. If the portal omits it, the exact name
+    // and expiry must still identify one unique row.
+    const ids=await row.evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-thumbprint')??n.getAttribute('data-fingerprint')));
+    if(ids.some(id=>id!==null)){
+      const hits=ids.filter(id=>id?.replace(/[:\s]/g,'').toUpperCase()===cert.id.toUpperCase());
+      if(hits.length!==1)fail('CERT_SELECTION_REQUIRED');
+      const attr=JSON.stringify(hits[0]);
+      row=row.and(portal.locator('tr[data-thumbprint='+attr+'],tr[data-fingerprint='+attr+']'));
+    }
+  }
+  return one(row,'CERT_SELECTION_REQUIRED');
+}
+function startupErrorCode(error,phase){
+  if(phase==='authentication'&&(error.name==='TimeoutError'||error.safeCode==='HEADLESS_STARTUP_TIMEOUT'))return 'AUTH_NOT_CONFIRMED';
+  if(phase==='launch'&&(error.code==='ENOMEM'||/\b(?:ENOMEM|out of memory|STATUS_NO_MEMORY|ERROR_COMMITMENT_LIMIT)\b/i.test(error.message)))return 'EDGE_MEMORY_UNAVAILABLE';
+  return error.safeCode||(/^[A-Z_]+$/.test(error.code||'')?error.code:'HEADLESS_SESSION_FAILED');
+}
+const isNeisMain = url => url.origin === NEIS && ['/', '/jsp/main.jsp'].includes(url.pathname);
+
+async function grantKlefLoopback(cdp,browserContextId,consent,dedicated=false) {
+  const origin='https://klef.gwe.go.kr';
+  if(!Array.isArray(consent?.browserPermissions)||!consent.browserPermissions.some(p=>
+    p?.origin===origin && p.permission==='loopback-network' && p.reuseConsent===true &&
+    p.scope==='independent-temporary-headless-context'))return false;
+  if(!browserContextId&&!dedicated)fail('NEIS_WINDOW_CONTEXT_NOT_UNIQUE');
+  try{
+    await cdp.send('Browser.setPermission',{browserContextId,origin,
+      permission:{name:'loopback-network'},setting:'granted'});
+    return true;
+  }catch{
+    // Older Edge versions can keep the browser prompt. Never broaden this grant.
+    console.warn('KLEF_LOOPBACK_PERMISSION_UNAVAILABLE');
+    return false;
+  }
+}
+
+async function createMinimizedPage(browser, context, dedicated=false) {
+  const cdp = await browser.newBrowserCDPSession();
+  try {
+    const { browserContextIds } = await cdp.send('Target.getBrowserContexts');
+    if (browserContextIds.length !== (dedicated?0:1)) fail('NEIS_WINDOW_CONTEXT_NOT_UNIQUE');
+    const consent=JSON.parse(fs.readFileSync(path.join(root,'private','consent.json'),'utf8').replace(/^\uFEFF/,''));
+    // Detaching a permission-owning Edge session resets ALL grants for this
+    // context, including the portal certificate client. Browser.close disposes it.
+    const ownsGrant=await grantKlefLoopback(cdp,browserContextIds[0],consent,dedicated);
+    if(dedicated){
+      const pages=context.pages();
+      if(pages.length!==1||pages[0].url()!=='about:blank')fail('EDGE_PROFILE_STARTUP_UNEXPECTED');
+      return pages[0];
+    }
+    const [page] = await Promise.all([
+      context.waitForEvent('page', { timeout: 5000 }),
+      cdp.send('Target.createTarget', {
+        url: 'about:blank', browserContextId: browserContextIds[0],
+        newWindow: true, windowState: 'minimized', focus: false
+      })
+    ]);
+    if(!ownsGrant)await cdp.detach();
+    return page;
+  } catch(error) {
+    await cdp.detach().catch(()=>{});
+    throw error;
+  }
+}
+
+async function setWindowState(context, page, windowState) {
+  const cdp = await context.newCDPSession(page);
+  try {
+    const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget');
+    if (windowState === 'normal' && bounds.windowState !== 'minimized') return;
+    if (windowState !== bounds.windowState) {
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState } });
+    }
+  } finally {
+    await cdp.detach();
+  }
+}
+
+function profilePath(owner){
+  const setting=path.join(root,'private','edge-profile.json');
+  if(!fs.existsSync(setting))return;
+  const opt=JSON.parse(fs.readFileSync(setting,'utf8').replace(/^\uFEFF/,''));
+  if(opt.mode!=='dedicated'||opt.sessionPermissions!==true)return;
+  const base=process.env.LOCALAPPDATA;
+  if(!base||!path.isAbsolute(base)||base.startsWith('\\\\'))fail('EDGE_PROFILE_PATH_INVALID');
+  const hash=require('node:crypto').createHash('sha256').update(JSON.stringify([root,owner])).digest('hex').slice(0,24);
+  // The private run directory's ancestors have already passed the Windows ACL check.
+  const dir=path.join(base,'gwork-helper','private','edge-'+hash);
+  if(!fs.existsSync(dir))fs.mkdirSync(dir);
+  if(!fs.lstatSync(dir).isDirectory()||fs.lstatSync(dir).isSymbolicLink())fail('EDGE_PROFILE_PATH_INVALID');
+  return dir;
+}
+
+// Address the new target by a unique blank URL, never by "next tab" alone.
+async function backgroundPage(context,source,minimized=false){
+  const url='about:blank#'+require('node:crypto').randomUUID();
+  const cdp=await context.newCDPSession(source);
+  try{
+    const {targetInfo}=await cdp.send('Target.getTargetInfo');
+    await cdp.send('Target.createTarget',{url,browserContextId:targetInfo.browserContextId,
+      ...(minimized?{newWindow:true,windowState:'minimized',focus:false}:{background:true})});
+    const end=Date.now()+5000;
+    do{
+      const page=context.pages().find(p=>p.url()===url);
+      if(page)return page;
+      await new Promise(r=>setTimeout(r,20));
+    }while(Date.now()<end);
+    fail('TASK_PAGE_UNAVAILABLE');
+  }finally{await cdp.detach().catch(()=>{});}
+}
+
+async function enterNeis(context,source){
+  const entry=await one(visible(source.locator('a.menuBtn').filter({hasText:/^나이스$/})),'NEIS_ENTRY_LINK_NOT_UNIQUE');
+  const popup=source.waitForEvent('popup',{timeout:10000});
+  const same=source.waitForURL(isNeisMain,{waitUntil:'commit',timeout:10000}).then(()=>source);
+  const opened=Promise.any([popup,same]).catch(()=>null);
+  await entry.press('Enter',{timeout:4000});
+  const main=await opened;
+  if(!main)fail('NEIS_MAIN_NOT_OPENED');
+  if(main!==source)await setWindowState(context,main,'minimized');
+  await main.waitForURL(isNeisMain,{timeout:15000});
+  await visible(main.getByRole('button',{name:'로그아웃',exact:true})).waitFor({state:'visible',timeout:10000});
+  return main;
+}
+
+async function openMainDisplaySession({portalOnly=false}={}){
+  let context,profileDir;
+  const timings={},started=Date.now();let browser,portal,owner,secret='',phase='launch',authAttempted=false,secretRead=false,observedOrigin,observedPath,localNetworkAccessGranted=false;
+  let cancelled=false,launchInProgress=false;
+  const mark=label=>{if(cancelled)fail('HEADLESS_STARTUP_TIMEOUT');phase=label;};
+  async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>{if(code==='HEADLESS_STARTUP_TIMEOUT')cancelled=true;reject(Object.assign(new Error(code),{safeCode:code}));},ms);})]);}finally{clearTimeout(timer);}}
+  async function closeBrowser(){
+    if(!browser.isConnected())return;
+    await bounded(profileDir?context.close():browser.close(),12000,'BROWSER_CLOSE_TIMEOUT');
+    if(browser.isConnected())fail('BROWSER_CLOSE_UNCONFIRMED');
+  }
+  try{
+    return await bounded((async()=>{
+    mark('launch');
+    const profile=JSON.parse(fs.readFileSync(root+'/private/profile.json','utf8').replace(/^\uFEFF/,''));
+    owner=profile.schemaVersion===2?profile.person?.name:profile.schemaVersion===1?profile.profile?.name:undefined;
+    if(typeof owner!=='string'||!owner.trim())fail('LOGIN_PROFILE_NAME_REQUIRED');
+    profileDir=profilePath(owner);
+    const options={channel:'msedge',headless:false,chromiumSandbox:true,timeout:15000,args:['--start-minimized']};
+    launchInProgress=true;
+    try{
+      if(profileDir){
+        context=await chromium.launchPersistentContext(profileDir,{...options,viewport:null});
+        browser=context.browser();
+      }else browser=await chromium.launch(options);
+    }
+    finally{launchInProgress=false;}
+    if(cancelled){await closeBrowser();fail('HEADLESS_STARTUP_TIMEOUT');}
+    mark('context');
+    if(profileDir)await context.clearCookies();
+    else context=await browser.newContext({viewport:null});
+    {
+      mark('local-network-permission');
+      await context.grantPermissions(['local-network-access'],{origin:PORTAL});
+      localNetworkAccessGranted=true;
+    }
+    portal=await createMinimizedPage(browser,context,!!profileDir);
+    await setWindowState(context,portal,'minimized');
+    mark('portal');
+    await portal.goto(PORTAL+'/bpm_lgn_lg00_001.do',{waitUntil:'domcontentloaded',timeout:15000});
+    let portalUrl=new URL(portal.url());
+    if(portalUrl.origin==='https://idp1-gwe.neis.go.kr:9443'&&['/Login_Server/validation.jsp','/Login_Server/generateFP.jsp'].includes(portalUrl.pathname)){
+      observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
+      await portal.waitForURL(u=>u.origin===PORTAL,{timeout:8000});
+      portalUrl=new URL(portal.url());
+    }
+    observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
+    if(portalUrl.origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
+    const neisLink=()=>portal.locator('a.menuBtn').filter({hasText:/^나이스$/});
+    if(await neisLink().count()!==1){
+      mark('certificate');const modal=visible(portal.locator('#kc_dialog_default'));
+      if(await modal.count()!==1){
+        mark('portal-ready-wait');
+        await require('./portal-login.cjs').preparePortalLogin(portal,{clickLogin:true});
+        mark('certificate-modal-wait');
+        await modal.waitFor({state:'visible',timeout:8000});
+      }
+      const disk=visible(portal.locator('#kc_cert_position .kc-cert-hdk button'));
+      if(await disk.count()===1){mark('certificate-disk-click');await disk.click({timeout:3000});}
+      mark('certificate-row-wait');
+      const row=await certificateRow(portal,owner,profile.certificate);
+      mark('certificate-row-click');
+      await row.click({timeout:3000});
+      mark('certificate-password-ready');
+      const field=visible(portal.locator('#kc_content_default input[name="certPassword"]'));
+      await one(field,'CERT_PASSWORD_INPUT_BLOCKED');
+      if(await field.getAttribute('type')!=='password'||!await field.isEditable())fail('CERT_PASSWORD_INPUT_BLOCKED');
+      const confirm=await one(visible(portal.locator('#kc_dialog_default .kc-buttons-layout button.kc-btn-blue')),'CERT_CONFIRM_NOT_UNIQUE');
+      let portalUrl=new URL(portal.url());
+    if(portalUrl.origin==='https://idp1-gwe.neis.go.kr:9443'&&['/Login_Server/validation.jsp','/Login_Server/generateFP.jsp'].includes(portalUrl.pathname)){
+      observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
+      await portal.waitForURL(u=>u.origin===PORTAL,{timeout:8000});
+      portalUrl=new URL(portal.url());
+    }
+    observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
+    if(portalUrl.origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
+      mark('password');
+      secret=repo('./scripts/login-secret.cjs').readSecret();
+      secretRead=true;
+      if(typeof secret!=='string'||!secret.length||secret.length>50)fail('LOGIN_SECRET_INVALID');
+      await field.fill('',{timeout:2000});
+      await field.pressSequentially(secret,{timeout:7000});
+      if(await field.inputValue()!==secret)fail('CERT_PASSWORD_INPUT_BLOCKED');
+      secret='';mark('authentication');authAttempted=true;
+      await confirm.click({timeout:4000});
+      await neisLink().waitFor({state:'visible',timeout:15000});
+    }
+    timings.loginMs=Date.now()-started;
+    mark(portalOnly?'portal-ready':'neis-link');
+    if(portalOnly&&portal.url().split('#')[0]!==PORTAL+'/bpm_man_mn00_001.do'){
+      await portal.goto(PORTAL+'/bpm_man_mn00_001.do',{waitUntil:'domcontentloaded',timeout:12000});
+      if(portal.url().split('#')[0]!==PORTAL+'/bpm_man_mn00_001.do')fail('PORTAL_HOME_UNAVAILABLE');
+    }
+    const main=portalOnly?null:await enterNeis(context,portal);
+    timings.entryMs=Date.now()-started;
+    return {
+      browser,context,main,portal,timings,authAttempted,secretRead,localNetworkAccessGranted,close:closeBrowser,
+      taskPage(){return backgroundPage(context,this.main);},
+      async openNeis(){
+        const source=await backgroundPage(context,this.portal,true);
+        try{
+          await source.goto(PORTAL+'/bpm_man_mn00_001.do',{waitUntil:'domcontentloaded',timeout:12000});
+          if(new URL(source.url()).origin!==PORTAL)fail('SESSION_EXPIRED');
+          await source.locator('a.menuBtn').filter({hasText:/^나이스$/}).first().waitFor({state:'visible',timeout:6000});
+          this.main=await enterNeis(context,source);
+          return this.main;
+        }finally{if(this.main!==source)await source.close().catch(()=>{});}
+      },
+      async showPage(page){
+        await setWindowState(context,page,'normal');
+        await page.bringToFront();
+      },
+      async showMain(){
+        await this.showPage(this.main);
+      }
+    };
+
+    })(),35000,'HEADLESS_STARTUP_TIMEOUT');
+  }catch(error){
+    secret='';let browserCloseCode;
+    if(browser){
+      try{await closeBrowser();}
+      catch(closeError){browserCloseCode=closeError.safeCode||'BROWSER_CLOSE_FAILED';}
+    }else if(launchInProgress)browserCloseCode='BROWSER_CLOSE_UNCONFIRMED';
+    throw Object.assign(new Error('HEADLESS_SESSION_STOPPED'),{safeCode:startupErrorCode(error,phase),phase,authAttempted,secretRead,localNetworkAccessGranted,timings,observedOrigin,observedPath,browserCloseCode,totalMs:Date.now()-started});
+  }finally{secret='';}
+}
+
+module.exports={openMainDisplaySession,grantKlefLoopback,createMinimizedPage,backgroundPage,enterNeis,certificateRow,startupErrorCode};

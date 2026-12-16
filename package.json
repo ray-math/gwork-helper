@@ -1,0 +1,14 @@
+{
+  "name": "gwork-helper",
+  "version": "0.2.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "playwright": "1.64.0-alpha-1790635538000"
+  },
+  "scripts": {
+    "status": "node scripts/headless-neis.cjs status"
+  }
+}
