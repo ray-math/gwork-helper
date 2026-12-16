@@ -106,7 +106,9 @@ function Get-GworkCertificate([string]$File) {
             if ($alt) { $person = $alt }
         }
         if (!$person) { throw '개인용 서명 인증서를 선택하세요.' }
-        [pscustomobject]@{Owner=$person;File=$item.FullName;Id=$cert.Thumbprint;Expires=$cert.NotAfter.ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture);Label=('{0}   ·   서명용   ·   만료 {1:yyyy.MM.dd}   ·   {2}' -f $person,$cert.NotAfter,$cert.Thumbprint.Substring(0,6))}
+        $cn=$cert.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false).Normalize().Trim()
+        if($cn -cnotmatch "^(?:[0-9]+[ _-]?)?$person(?:[ _-]?[0-9]+| *\([0-9]+\))?$"){$cn=$null}
+        [pscustomobject]@{Owner=$person;DisplayName=$cn;File=$item.FullName;Id=$cert.Thumbprint;Expires=$cert.NotAfter.ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture);Label=('{0}   ·   서명용   ·   만료 {1:yyyy.MM.dd}   ·   {2}' -f $person,$cert.NotAfter,$cert.Thumbprint.Substring(0,6))}
     } finally { $cert.Dispose() }
 }
 

@@ -129,7 +129,7 @@ if (!$hasPlaywright) {
 if ($firstSetup -or ($Wizard -and !$dedicated)) {
     $null = [IO.Directory]::CreateDirectory($privateDir)
     if ($choice -eq 'Y' -and !$dedicated) { New-NeisSetupJson $edgeFile @{mode='dedicated'; sessionPermissions=$true} }
-    if (!$hasOwner) { New-NeisSetupJson $profileFile @{ schemaVersion=2; person=@{ name=$owner }; certificate=@{id=$current.Id;expires=$current.Expires} } }
+    if (!$hasOwner) { New-NeisSetupJson $profileFile @{ schemaVersion=2; person=@{ name=$owner }; certificate=@{id=$current.Id;expires=$current.Expires;displayName=$current.DisplayName} } }
     if (!$granted) {
         New-NeisSetupJson $consentFile @{ schemaVersion=1; browserPermissions=@(@{
             grantedOn=(Get-Date -Format yyyy-MM-dd); permission='local-network-access'; origin=$origin
@@ -138,7 +138,7 @@ if ($firstSetup -or ($Wizard -and !$dedicated)) {
     }
 }
 if ($Wizard -and $hasOwner -and $CertificatePath) {
-    $profile | Add-Member -Force -MemberType NoteProperty -Name certificate -Value @{id=$current.Id;expires=$current.Expires}
+    $profile | Add-Member -Force -MemberType NoteProperty -Name certificate -Value @{id=$current.Id;expires=$current.Expires;displayName=$current.DisplayName}
     $updated=Join-Path $privateDir ([guid]::NewGuid().ToString('N')+'.tmp')
     New-NeisSetupJson $updated $profile
     [IO.File]::Replace($updated,$profileFile,[NullString]::Value)

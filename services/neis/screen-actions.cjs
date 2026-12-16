@@ -12,7 +12,7 @@ const navigation = ['link','menuitem','treeitem','tab'];
 const containers = ['dialog','tabpanel','grid','table','region','group','navigation','tree','main'];
 const extension=null;
 const actions = {
-  reportInfo:['dialog'],reportText:['dialog'],reportPdf:['dialog'],inspect:[], rows:[], fill:['textbox','searchbox','spinbutton'], digits:['textbox','spinbutton'], select:['combobox'], check:['checkbox','radio'],
+  reportInfo:['dialog'],reportText:['dialog'],reportPdf:['dialog'],inspect:[], rows:[], fill:['textbox','searchbox','spinbutton'], digits:['textbox','spinbutton'], select:['combobox'], options:['combobox'], check:['checkbox','radio'],
   click:['button',...navigation], pdf:['button','link'],
   read:[...fields,'gridcell','cell','heading','status','button','link','option','columnheader'],
 };
@@ -49,9 +49,14 @@ function guardLabel(name,op,role,modify) {
 function normalizeInput(input){
   if(!object(input))return input;
   if(Object.hasOwn(input,'steps')){
-    if(input.modify!==true||!Array.isArray(input.steps))return input;
+    if(!Array.isArray(input.steps))return input;
+    if(input.modify!==true&&!input.steps.some(s=>s?.op==='options'&&s.role===undefined||
+      s?.op==='click'&&s.role==='combobox'))return input;
     return {...input,steps:input.steps.map(step=>{
       if(!object(step))return step;
+      if(step.role==='combobox'&&step.op==='click')return {...step,op:'options'};
+      if(step.op==='options'&&step.role===undefined)return {...step,role:'combobox'};
+      if(input.modify!==true)return step;
       if(step.op==='fill'&&Object.hasOwn(step,'digits')&&!Object.hasOwn(step,'value')){
         const {digits,...rest}=step;
         step={...rest,op:'digits',value:digits};
@@ -205,13 +210,13 @@ async function inspect(scope,contains){
         H1:'heading',H2:'heading',H3:'heading',INPUT:({checkbox:'checkbox',radio:'radio',number:'spinbutton',search:'searchbox'})[n.type]||'textbox'})[n.tagName];
       const labelledBy=(n.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>id&&document.getElementById(id)?.innerText).filter(Boolean).join(' ');
       const name=(labelledBy||n.getAttribute('aria-label')||n.labels?.[0]?.innerText||n.caption?.innerText||
-        (['button','tab','link','heading','treeitem','menuitem','columnheader'].includes(role)?n.innerText:'')||n.title||'').trim();
+        (['button','tab','link','heading','treeitem','menuitem','columnheader','option'].includes(role)?n.innerText:'')||n.title||'').trim();
       if(role&&name&&name.length<=100&&(!keyword||keyword.some(term=>name.includes(term))))controls.push({role,name});
       if(controls.length>=120)break;
     }
     return controls;
   },typeof contains==='string'?[contains]:contains);
-  return meta.filter(({role,name})=>[...containers,...fields,...navigation,'button','heading','columnheader'].includes(role)&&!protectedField.test(compact(name)));
+  return meta.filter(({role,name})=>[...containers,...fields,...navigation,'button','heading','columnheader','option'].includes(role)&&!protectedField.test(compact(name)));
 }
 
 const {projectRows}=require('../../core/table.cjs');
@@ -481,7 +486,25 @@ async function execute(page,input,{outputDir,beforeStep}={}){
         results.push({ok:true,unchanged:true});
         continue;
       }
-      if(op==='read'||op==='assert'){
+      if(op==='options'){
+        let list;
+        if(check.tag==='SELECT'){
+          list=target.locator('option:not([hidden])');
+        }else{
+          if(check.submit||!['DIV','SPAN','INPUT','BUTTON'].includes(check.tag))fail('ACTION_TARGET_INVALID');
+          for(const text of [check.title,check.aria,check.text].filter(Boolean))guardLabel(text,'click','combobox',false);
+          if(await target.getAttribute('aria-expanded')!=='true'){
+            await beforeStep?.();
+            await withTarget(page,target,()=>target.click(options));
+          }
+          const id=await target.getAttribute('aria-controls')||await target.getAttribute('aria-owns');
+          const popup=id&&/^[a-zA-Z0-9_.:-]+$/.test(id)?page.locator('[id="'+id+'"]'):page.locator('[role=listbox]:not([role=listbox] [role=listbox])');
+          list=visible((await unique(visible(popup))).getByRole('option'));
+          await list.first().waitFor({state:'visible',...options});
+        }
+        const names=await list.evaluateAll(nodes=>nodes.slice(0,51).map(n=>(n.getAttribute('aria-label')||n.label||n.innerText||'').trim()));
+        result={options:names.slice(0,50).filter(v=>label(v)&&!protectedField.test(compact(v))),more:names.length>50};
+      }else if(op==='read'||op==='assert'){
         const actual=check.actual;
         if(op==='assert'&&actual!==value)fail('ACTION_ASSERTION_FAILED');
         if(op==='read')result={value:typeof actual==='string'?actual.slice(0,1000):actual};
@@ -491,7 +514,9 @@ async function execute(page,input,{outputDir,beforeStep}={}){
           guardLabel(name,op,check.role,modify);
           target=target.and(named(scope,check.role,name));
         }
-        for(const text of [check.title,check.text,check.aria].filter(Boolean)){
+        const viewer=op==='click'&&name==='조회'&&(role??check.role)==='button'&&
+          check.text?.trim()==='조회'&&check.aria?.trim()==='조회'&&check.title==='외부 뷰어 실행(새 창)'&&!check.submit;
+        for(const text of [viewer?'':check.title,check.text,check.aria].filter(Boolean)){
           if(protectedField.test(compact(text))||unsafe(role??check.role,caption(text)))fail('ACTION_FORBIDDEN');
           if(editing.test(caption(text))&&caption(text)!==caption(name))fail('ACTION_LABEL_MISMATCH');
         }
@@ -536,7 +561,7 @@ async function execute(page,input,{outputDir,beforeStep}={}){
             await uniqueOption(target,value);
             await withTarget(page,target,()=>target.selectOption({label:value},options));
           }else{
-            await withTarget(page,target,()=>target.click(options));
+            if(await target.getAttribute('aria-expanded')!=='true')await withTarget(page,target,()=>target.click(options));
             const option=await unique(named(page,'option',value));
             official(page.url());
             await withTarget(page,option,()=>option.click(options));

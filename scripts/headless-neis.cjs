@@ -387,6 +387,16 @@ if(require.main===module)cli(process.argv.slice(2)).catch(e=>({
     try{require('./learning.cjs').recordLookup(process.argv[3],result,performance.now());}
     catch{} // Local counters must never change the outcome of a school task.
   }
+  if(!result.ok&&!result.hint){
+    const hint={
+      ACTION_SCOPE_INVALID:'inspect details:true → within:{role:"tabpanel",name:"선택됨, 메뉴명"}, contains:[항목명]',
+      ACTION_INVALID:'inspect contains: 1~8개. 선택 목록은 {op:"options",name:"현재 전체 항목명"}',
+      ACTION_TARGET_INVALID:'role과 전체 name 확인. 콤보박스는 options로 조회 후 select로 정확한 값 지정',
+      SETUP_REQUIRED:'setup-neis.ps1 -Check로 누락 항목 확인. 최초 단일 조회는 lookup 업무명 --connect',
+      CERT_SELECTION_REQUIRED:'등록한 서명 인증서의 표시명과 만료일이 일치하는 한 건이 필요합니다. 암호를 입력하지 않았습니다.'
+    }[result.code];
+    if(hint)result.hint=hint;
+  }
   console.log(JSON.stringify(result));
   if(result.ok===false)process.exitCode=1;
 });

@@ -4,6 +4,9 @@
 
 | 상황 | 다음 단계 |
 |---|---|
+| SETUP_IN_PROGRESS | 이미 열린 설치 창을 기다린다. 완료 후 연결된 세션에서 원래 조회만 계속한다. |
+| SETUP_CANCELLED · SETUP_LOGIN_UNCONFIRMED | 자동으로 재로그인하지 않는다. 취소는 중단하고, 로그인 미확인은 status로 확인한다. |
+| CERT_SELECTION_REQUIRED | 공개 인증서의 표시명·만료일과 포털의 일치 여부를 확인한다. 임의의 항목으로 시도하지 않는다. |
 | 설치 확인이 필요함 | [설치 안내](setup.md)의 -Check 결과와 누락된 구성만 확인한다. 암호는 PC에서만 입력한다. |
 | NO_SHARED_SESSION | 실제 업무가 있을 때 `./scripts/headless-neis.ps1 connect`로 한 번 연결한다. 로그인 진행 중에는 같은 요청을 반복하지 않는다. |
 | HOST_PERMISSION_REQUIRED | 전송 전 권한 오류에 한해 같은 명령을 호스트 권한으로 한 번 재시도한다. LOCK_UNAVAILABLE이면 잠금을 보존하고 상태를 확인한다. |

@@ -8,14 +8,34 @@ const PORTAL='https://gwe.eduptl.kr',NEIS='https://gwe.neis.go.kr';
 const fail=code=>{throw Object.assign(new Error(code),{safeCode:code});};
 const visible=l=>l.filter({visible:true});
 async function one(l,code){if(await l.count()!==1)fail(code);return l;}
-async function certificateRow(portal,owner,cert){
+// Older installs registered only the thumbprint. Resolve the public certificate
+// locally when a decorated label is needed. Never guess a numeric suffix.
+async function registeredLabel(id){
+  const script=`[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+    . ./setup-cert.ps1
+    foreach($cert in Get-GworkCertificates){
+      if($cert.Id -eq $env:GWORK_CERT_ID){[Console]::Write($cert.DisplayName);break}
+    }`;
+  return new Promise(resolve=>require('node:child_process').execFile('powershell.exe',
+    ['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',script],
+    {cwd:__dirname,env:{...process.env,GWORK_CERT_ID:id},windowsHide:true,timeout:7000},
+    (error,out)=>resolve(error?'':out.trim())));
+}
+async function certificateRow(portal,owner,cert,resolveLabel=registeredLabel){
   const rows=visible(portal.locator('#kc_cert_list tbody tr'));
   if(!/^[가-힣]{2,8}$/.test(owner))fail('CERT_SELECTION_REQUIRED');
-  // Match a whole cell, not a substring of an unrelated name or issuer.
-  let row=rows.filter({has:portal.locator('td:visible').filter({hasText:new RegExp('^\\s*'+owner+'\\s*$')})});
+  if(cert&&(!/^[A-F0-9]{40}$/i.test(cert.id)||!/^\d{4}-\d{2}-\d{2}$/.test(cert.expires)))
+    fail('CERT_SELECTION_REQUIRED');
+  const matchName=pattern=>rows.filter({has:portal.locator('td:visible').filter({hasText:pattern})});
+  let row=matchName(new RegExp('^\\s*'+owner+'\\s*$'));
   if(cert){
-    if(!/^[A-F0-9]{40}$/i.test(cert.id)||!/^\d{4}-\d{2}-\d{2}$/.test(cert.expires))
-      fail('CERT_SELECTION_REQUIRED');
+    const display=cert.displayName??(await row.count()?'':await resolveLabel(cert.id));
+    if(display&&display!==owner){
+      if(typeof display!=='string'||!new RegExp('^(?:[0-9]+[ _-]?)?'+owner+'(?:[ _-]?[0-9]+| *\\([0-9]+\\))?$').test(display))
+        fail('CERT_SELECTION_REQUIRED');
+      const escaped=display.replace(/[()]/g,'\\$&');
+      row=matchName(new RegExp('^\\s*(?:'+owner+'|'+escaped+')\\s*$'));
+    }
     const [year,month,day]=cert.expires.split('-');
     const expiry=new RegExp('^\\s*'+year+'[./-]0?'+Number(month)+'[./-]0?'+Number(day)+'(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?\\s*$');
     row=row.filter({has:portal.locator('td:visible').filter({hasText:expiry})});
