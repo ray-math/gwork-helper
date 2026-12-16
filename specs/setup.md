@@ -43,3 +43,5 @@ powershell.exe -NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypa
 전용 프로필은 개인 Edge와 분리되며, 방문 기록과 캐시가 남을 수 있습니다. 새 실행 때 로그인 쿠키를 지웁니다. https://klef.gwe.go.kr 에서 WXSClient를 처음 열 때 사이트와 앱을 확인하고 항상 허용을 선택할 수 있습니다. 기존 임시 모드에서 전용으로 전환할 때만 `./scripts/setup-neis.ps1 -RememberEdge`를 실행하세요.
 
 [한글 양식 작업](hanword.md)에는 Python 3.10 이상이 필요합니다. HWP를 HWPX로 변환할 때만 한컴 HWPX 변환기도 필요합니다. 설치 여부는 `./scripts/convert-hanword.ps1 -Check`로 확인하세요.
+
+WXSClient 열기 허용은 설치 창에서 선택한 경우에만 전용 Edge에 적용한다. 기존 사용자가 항상 허용을 요청하면 전용 창을 닫은 상태에서 `./scripts/setup-neis.ps1 -WxsProtocol Remember`를 실행한다. CLOSE_GWORK_EDGE이면 미저장 작업을 보호하고 창 종료 후 재개한다. WXS_HANDLER_UNVERIFIED이면 앱 등록·서명 확인이 필요하다. 기기 접근 권한과 별개다.

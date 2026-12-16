@@ -61,6 +61,7 @@ if ([version]$nodeVersion -lt [version]'22.13.0') { throw 'Node.js 22.13 이상�
 $edge = Read-NeisSetupJson $edgeFile
 $dedicated = $edge.mode -ceq 'dedicated' -and $edge.sessionPermissions -is [bool] -and $edge.sessionPermissions
 if ($WxsProtocol) {
+    # Configuration runs before first login or with the dedicated profile closed.
     if (!$dedicated -or !$hasOwner -or $Check -or $Wizard -or $KlefDevice -or $CertificatePath -or $OfferOpen -or $RememberEdge) { throw 'DEDICATED_SETUP_REQUIRED' }
     if ($WxsProtocol -eq 'Remember') {
         $exe=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'kedu\WXSClient.exe'
@@ -205,6 +206,13 @@ if ($Wizard -and $selection.Cipher) {
     if ($LASTEXITCODE -ne 0) { throw '암호 등록에 실패했습니다.' }
 }
 $notes = @()
+if ($Wizard -and $selection.Wxs) {
+    try {
+        $null = & (Join-Path $PSScriptRoot 'setup-neis.ps1') -WxsProtocol Remember
+    } catch {
+        $notes += 'WXSClient 항상 허용은 적용되지 않았습니다. 전용 Edge를 닫고 Gwork에 WXSClient 항상 허용 설정을 요청하세요.'
+    }
+}
 & (Join-Path $PSScriptRoot 'install-neis-skill.ps1') -WarningVariable skillWarning
 if ($skillWarning) { $notes += '기존 Codex 스킬을 유지했습니다. 설치 폴더에서 사용하세요.' }
 if (($Wizard -or ($OfferOpen -and $firstSetup)) -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'gwork-shell.ps1'))) {

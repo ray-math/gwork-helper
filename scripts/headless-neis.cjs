@@ -251,11 +251,12 @@ async function lookup([topic,...names],call,root=ROOT,{prepare=false,date}={}){
     labels.push(...step.contains);
     values.push(...panel);
   }
-  const verified=values.every(v=>v!==undefined&&v!==null&&v!=='');
-  const end=await call({id,action:'finish',verified});
+  if(!labels.length||labels.length!==values.length||values.some(v=>v==null||typeof v==='string'&&!v.trim()))
+    return {ok:false,id,code:'FIELDS_UNVERIFIED',needsInspection:true,names:labels};
+  const end=await call({id,action:'finish',verified:true});
   // The host does not record navigation from partially failed action groups.
   // Persist only if the previously verified route and field set still match.
-  if(recovered&&verified&&end.ok&&end.state==='idle'&&end.saved===false&&
+  if(recovered&&end.ok&&end.state==='idle'&&end.saved===false&&
      JSON.stringify(require('./navigation-history.cjs').lookupRoute({root,topic}))===JSON.stringify(route)&&
      JSON.stringify(memory.loadForm({root,topic}))===JSON.stringify(fields)){
     end.saved=memory.saveForm({root,topic,steps:reads}).length>0;
@@ -268,6 +269,7 @@ async function lookupSession(connect,probe=waitForSession,start=()=>require('./l
   if(existing)return existing;
   if(!connect)fail('NO_SHARED_SESSION');
   const result=await start();
+  if(result.code==='SESSION_STARTING')return await probe()||fail(result.code);
   if(!result.ok)fail(result.code||'SESSION_START_FAILED');
   return await probe()||fail('NO_SHARED_SESSION');
 }
@@ -380,6 +382,27 @@ async function cli(args,ready){
     return dispatch(winner);
   }
 }
+// Normal replies stay compact. Never replay uncertain changes.
+function guide(r,command,args=[]){
+  if(!r||Array.isArray(r)||r.ok&&!r.needsInspection||r.next)return r;
+  const suggest=(next,hint)=>({...r,next,hint:r.hint||hint});
+  const codes=[r.code,r.neis?.code,r.portal?.code,r.edufine?.code,...(Array.isArray(r.results)?r.results.map(x=>x?.code):[])];
+  if(r.state==='paused'||codes.includes('MANUAL_CONTROL'))return suggest('handoff','직접 조작 중인 탭은 재위임 후 task-resume으로 확인한다.');
+  if(r.code==='HOST_PERMISSION_REQUIRED')return suggest('host','전송 전이면 호스트에서 같은 명령을 한 번만 실행한다.');
+  if(r.code==='NO_SHARED_SESSION'){
+    if(command==='connect'||args.includes('--connect'))return suggest('status','로그인을 반복하지 말고 status로 연결 상태를 확인한다.');
+    return suggest('connect',command==='lookup'&&args.length===1?'lookup 업무명 --connect 한 번으로 연결과 조회를 이어간다.':'connect 한 번 후 조회를 이어간다. 변경은 기존 건부터 확인한다.');
+  }
+  if(['SESSION_STARTING','SETUP_IN_PROGRESS','AUTH_NOT_CONFIRMED','SETUP_LOGIN_UNCONFIRMED'].includes(r.code))
+    return suggest('status','설치·인증을 반복하지 말고 status로 기존 연결을 확인한다.');
+  if(['batch','multi'].includes(command)&&!r.code&&codes.some(Boolean))
+    return suggest('lookup','성공 항목을 보존하고 code가 있는 항목만 개별 조회한다.');
+  if(['act','tab','portal','edufine','main-act'].includes(command)&&!r.hint)
+    return suggest('verify','변경을 재전송하지 말고 현재 상태와 대상 목록을 먼저 확인한다.');
+  if(r.needsInspection&&['lookup','prepare'].includes(command))
+    return suggest('inspect',args[0]?.startsWith('--')?'현재 메뉴와 검색 범위·목록을 대조한다.':'같은 탭에서 메뉴를 대조하고 act --input=-의 inspect로 조건·본문·표를 확인한다. 경로가 불명확하면 map 업무명.');
+  return r;
+}
 if(require.main===module){
 const command=process.argv[2];
 const work=['lookup','batch','multi','prepare','act','main-act','portal','edufine','tab','draft-check'].includes(command);
@@ -404,6 +427,7 @@ cli(process.argv.slice(2)).catch(e=>({
     }[result.code];
     if(hint)result.hint=hint;
   }
+  result=guide(result,command,process.argv.slice(3));
   if(work&&result.ok&&!result.needsInspection&&!result.code&&!Array.isArray(result)){
     const version=notices?.take();
     if(version)result.updateAvailable=version;
@@ -412,4 +436,4 @@ cli(process.argv.slice(2)).catch(e=>({
   if(result.ok===false)process.exitCode=1;
 });
 }
-module.exports={cli,waitForSession,taskInput,lookup,lookupSession};
+module.exports={guide,cli,waitForSession,taskInput,lookup,lookupSession};

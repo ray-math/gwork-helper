@@ -4,7 +4,7 @@ Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsof
 function Show-GworkSetup([switch]$Preview) {
     [xml]$markup = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- Title="Gwork Helper v0.2.4 베타 설치" Width="550" SizeToContent="Height" ResizeMode="NoResize"
+ Title="Gwork Helper v0.2.5 베타 설치" Width="550" SizeToContent="Height" ResizeMode="NoResize"
  WindowStartupLocation="CenterScreen" Background="#F5F8FC" Foreground="#15304B"
  FontFamily="Malgun Gothic" FontSize="14" UseLayoutRounding="True">
  <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -33,6 +33,7 @@ function Show-GworkSetup([switch]$Preview) {
    <TextBlock Margin="0,14,0,4" TextWrapping="Wrap" FontWeight="SemiBold" Text="전용 Edge를 준비하고 나이스 로그인과 화면 연결을 확인합니다."/>
    <TextBlock TextWrapping="Wrap" FontSize="12" Text="기존 로그인이 끊길 수 있습니다. 전용 프로필은 사이트 설정과 방문 기록을 유지하며 시작할 때 쿠키를 지웁니다. 이름 저장, 바로가기 생성, Codex 스킬 연결을 진행합니다."/>
    <TextBlock TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" Text="인증 프로그램 연결을 위해 실행 중 https://gwe.eduptl.kr 의 로컬 네트워크 접근을 허용합니다. 특정 포트에 한정되지 않습니다."/>
+   <CheckBox Name="Wxs" FontSize="12" Margin="0,9,0,0" Content="(선택) 전용 Edge에서 https://klef.gwe.go.kr의 WXSClient 열기 항상 허용"/>
    <TextBlock Name="Problem" TextWrapping="Wrap" Foreground="#A12C20" MinHeight="24" Margin="0,5"/>
    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
     <Button Content="취소" IsCancel="True" Padding="20,8" Margin="0,0,8,0"/>
@@ -44,9 +45,10 @@ function Show-GworkSetup([switch]$Preview) {
 '@
     $win = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($markup))
     $win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height
-    foreach ($key in 'Browse','Refresh','Cert','Change','Secret','Source','Guide','Problem','Install') {
+    foreach ($key in 'Browse','Refresh','Cert','Change','Secret','Source','Guide','Problem','Install','Wxs') {
         Set-Variable -Name $key -Value $win.FindName($key)
     }
+    if (!(Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'kedu\WXSClient.exe'))) { $Wxs.Visibility='Collapsed' }
     if (!$hasSecret) { $Change.Visibility = 'Collapsed' }
     else {
         $Secret.IsEnabled = $false
@@ -116,7 +118,7 @@ function Show-GworkSetup([switch]$Preview) {
             } catch { $Problem.Text = 'Windows 계정의 암호화 기능을 확인하세요.'; return }
             finally { $secure.Dispose(); $Secret.Clear() }
         }
-        $win.Tag = @{Owner=$Cert.SelectedItem.Owner; Id=$Cert.SelectedItem.Id; File=$Cert.SelectedItem.File; Cipher=$cipher; Login=$true; Choice='Y'}
+        $win.Tag = @{Owner=$Cert.SelectedItem.Owner; Id=$Cert.SelectedItem.Id; File=$Cert.SelectedItem.File; Cipher=$cipher; Login=$true; Choice='Y'; Wxs=($Wxs.IsChecked -eq $true)}
         $win.DialogResult = $true
     })
     try { if ($win.ShowDialog()) { return $win.Tag } }

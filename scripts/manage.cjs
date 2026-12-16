@@ -13,19 +13,26 @@ function safe(base,relative){
   }
   return p;
 }
-// Recover additions only when the original prefix exactly matches the old release.
+// Only import a unique block whose removal restores the old release hash.
 function addedRules(bytes,expected){
   if(!expected||bytes.length>262144)return '';
   const text=bytes.toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');
   if(text.includes('\uFFFD'))return '';
+  const lines=text.split('\n'),matches=new Set();
+  // Bound the quadratic search. Large files retain the linear append check.
+  const small=lines.length<=128&&bytes.length<=16384;
   for(const newline of ['\n','\r\n']){
     const h=crypto.createHash('sha256');
-    for(const m of text.matchAll(/[^\n]*\n/g)){
-      h.update(m[0].slice(0,-1)+newline);
-      if(h.copy().digest('hex')===expected)return text.slice(m.index+m[0].length).trim();
+    for(let i=0;i<lines.length;i++){
+      for(let j=small?i+1:lines.length;j<=lines.length;j++){
+        if(h.copy().update(lines.slice(j).join(newline)).digest('hex')!==expected)continue;
+        matches.add(lines.slice(i,j).join('\n').trim());
+        if(matches.size>1)return '';
+      }
+      h.update(lines[i]+newline);
     }
   }
-  return '';
+  return [...matches][0]||'';
 }
 function manage(root,op,stage,local=process.env.LOCALAPPDATA){
   const file=k=>safe(root,k),priv=k=>file('private/'+k);
@@ -74,7 +81,8 @@ function manage(root,op,stage,local=process.env.LOCALAPPDATA){
       const addition=['AGENTS.md','CLAUDE.md'].includes(k)?addedRules(fs.readFileSync(dst),old.files[k]):'';
       if(addition){
         imported.push(k);
-        if(!extra.includes(addition)&&!(fs.existsSync(rules)&&fs.readFileSync(rules,'utf8').includes(addition)))extra+='\n\n'+addition+'\n';
+        const existing=fs.existsSync(rules)?fs.readFileSync(rules,'utf8'):'';
+        if(!('\n'+existing.replace(/\r\n/g,'\n')+extra+'\n').includes('\n'+addition+'\n'))extra+='\n\n'+addition+'\n';
       }else review.push(k);
     }
     const undo=new Map();
@@ -132,6 +140,9 @@ if(require.main===module){
     if(report.backup)console.log('개인 수정 원본 보관 '+report.backup);
     if(report.retained.length)console.log('배포 원본 동일 · 기존 코드 유지 '+report.retained.join(', '));
     if(report.imported.length)console.log('local/rules.md 반영 '+report.imported.join(', '));
-    if(report.review.length)console.log('검토 필요 · 자동 적용하지 않은 수정 '+report.review.join(', '));
+    if(report.review.length){
+      console.log('검토 필요 · 자동 적용하지 않은 수정 '+report.review.join(', '));
+      console.log('이전 공식본·백업·새 공식본을 대조해 개인 변경만 local/로 옮기고 검증하세요. 백업은 실행하지 마세요.');
+    }
   }
 }

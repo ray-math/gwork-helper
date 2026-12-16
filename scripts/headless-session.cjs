@@ -313,7 +313,7 @@ function wxsPreference(data,remember){
   }
 }
 module.exports.wxsPreference=wxsPreference;
-if(require.main===module && process.argv[2]==='wxs-profile'){
+async function setupWxsProfile(){
   const profile=JSON.parse(fs.readFileSync(path.join(root,'private/profile.json'),'utf8').replace(/^\uFEFF/,''));
   const owner=profile.person?.name??profile.profile?.name;
   if(!owner)fail('DEDICATED_SETUP_REQUIRED');
@@ -322,6 +322,12 @@ if(require.main===module && process.argv[2]==='wxs-profile'){
   if(!process.argv[3])console.log(dir);
   else{
     const file=path.join(dir,'Default','Preferences');
+    if(process.argv[3]==='Remember'&&!fs.existsSync(file)){
+      // Only seed an empty dedicated profile. Never repair a damaged existing one here.
+      if(fs.readdirSync(dir).length)fail('EDGE_PROFILE_PATH_INVALID');
+      const first=await chromium.launchPersistentContext(dir,{channel:'msedge',headless:true,chromiumSandbox:true,timeout:15000});
+      await first.close();
+    }
     if(!['Remember','Forget'].includes(process.argv[3])||fs.realpathSync(file)!==file||
        !fs.lstatSync(file).isFile()||fs.lstatSync(file).nlink!==1)fail('EDGE_PROFILE_PATH_INVALID');
     const original=fs.readFileSync(file,'utf8'),data=JSON.parse(original);
@@ -338,3 +344,5 @@ if(require.main===module && process.argv[2]==='wxs-profile'){
     console.log('WXS_PROFILE_UPDATED');
   }
 }
+if(require.main===module && process.argv[2]==='wxs-profile')
+  setupWxsProfile().catch(e=>{console.error(e.safeCode||'WXS_PROFILE_FAILED');process.exitCode=1;});

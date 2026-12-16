@@ -1,6 +1,6 @@
 ---
 name: gwork-helper
-description: 강원 나이스 복무·출장·여비 정산·초과근무 신청과 상신함 조회, 업무포털·K-에듀파인 공문 검색·저장, GWE Talk 로컬 쪽지·첨부 참고, HWP 변환·HWPX 본문과 표 편집
+description: 강원 나이스 메뉴 탐색·목록 조회·입력·저장 검증 및 오류 복구, 업무포털·K-에듀파인 공문 검색·저장, GWE Talk 로컬 쪽지·첨부 참고, HWP 변환·HWPX 본문과 표 편집
 ---
 
 # gwork-helper
