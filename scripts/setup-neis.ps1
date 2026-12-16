@@ -177,10 +177,8 @@ $notes = @()
 & (Join-Path $PSScriptRoot 'install-neis-skill.ps1') -WarningVariable skillWarning
 if ($skillWarning) { $notes += '기존 Codex 스킬을 유지했습니다. 설치 폴더에서 사용하세요.' }
 if (($Wizard -or ($OfferOpen -and $firstSetup)) -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'gwork-shell.ps1'))) {
-    foreach ($neis in @($false,$true)) {
-        try { $null = & (Join-Path $PSScriptRoot 'gwork-shell.ps1') -Shortcut -Neis:$neis }
-        catch { $notes += '바로가기를 만들지 못했습니다. 설치 폴더에서 실행하세요.'; Write-Warning '바탕화면 바로가기를 만들지 못했습니다. 기존 바로가기는 그대로 둡니다.' }
-    }
+    try { $null = & (Join-Path $PSScriptRoot 'gwork-shell.ps1') -Shortcut }
+    catch { $notes += '바로가기를 만들지 못했습니다. 설치 폴더에서 실행하세요.'; Write-Warning '바탕화면 바로가기를 만들지 못했습니다. 기존 바로가기는 그대로 둡니다.' }
 }
 if ($Wizard) {
     $resultCode = Complete-GworkSetup

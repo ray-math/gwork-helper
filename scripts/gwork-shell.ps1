@@ -1,9 +1,8 @@
-﻿param([switch]$Shortcut,[int]$OwnerId,[switch]$Check,[switch]$Neis)
+﻿param([switch]$Shortcut,[int]$OwnerId,[switch]$Check,[switch]$MigrateOnly)
 $ErrorActionPreference='Stop'
-if($Neis -and !$Shortcut){throw 'GWORK_LINK_REQUIRED'}
-$iconName=if($Neis){'neis.ico'}else{'gwork.ico'}
+$iconName='gwork.ico'
 $icon=(Join-Path $PSScriptRoot $iconName)+',0'
-$suffix=if($Neis){''}else{' -Portal'}
+$suffix=' -Portal'
 $oldExe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $oldArgs='-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+(Join-Path $PSScriptRoot 'open-main.ps1')+'"'+$suffix
 $exe=Join-Path $env:SystemRoot 'System32\wscript.exe'
@@ -14,9 +13,25 @@ if(!(Test-Path -LiteralPath $launcher -PathType Leaf) -or !(Test-Path -LiteralPa
  $argsText=$oldArgs
 }
 if($Shortcut){
- $name=if($Neis){'나이스'+' 바로 열기.lnk'}else{'Gwork 바로열기.lnk'}
+ $name='Gwork.lnk'
  $file=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) $name
+ $legacyNames=@('Gwork 바로열기.lnk',('나이스'+' 바로 열기.lnk'))
  $shell=New-Object -ComObject WScript.Shell
+ $owned=@(foreach($legacy in $legacyNames){
+   $path=Join-Path (Split-Path $file -Parent) $legacy
+   if(!(Test-Path -LiteralPath $path -PathType Leaf) -or
+      ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint)){continue}
+   $prior=$shell.CreateShortcut($path)
+   $portal=$legacy.StartsWith('Gwork')
+   $expected=if($portal){$oldArgs}else{$oldArgs.Substring(0,$oldArgs.Length-$suffix.Length)}
+   $quiet='//nologo "'+$launcher+'"'
+   if($portal){$quiet+=$suffix}
+   if(($prior.TargetPath -eq $oldExe -and $prior.Arguments -eq $expected) -or
+      ($prior.TargetPath -eq (Join-Path $env:SystemRoot 'System32\wscript.exe') -and $prior.Arguments -eq $quiet)){
+     $path
+   }
+ })
+ if($MigrateOnly -and !$owned.Count){return}
  $link=$shell.CreateShortcut($file)
  if(!$Check){
   $exists=Test-Path -LiteralPath $file
@@ -27,12 +42,16 @@ if($Shortcut){
   $link.IconLocation=$icon
   if(!$exists){
    $link.WorkingDirectory=Split-Path $PSScriptRoot -Parent
-   $link.Description=if($Neis){'강원 나이스'}else{'Gwork | 강원 업무포털 바로 열기'}
+   $link.Description='Gwork'
   }
   $link.Save()
   $link=$shell.CreateShortcut($file)
  }
  if($link.TargetPath -ne $exe -or $link.Arguments -ne $argsText -or $link.IconLocation.Replace(', ',',') -ne $icon){throw 'GWORK_LINK_UNVERIFIED'}
+ # Migrate only shortcuts belonging to this installation, after verifying the new link.
+ if(!$Check){
+  foreach($path in $owned){Remove-Item -LiteralPath $path}
+ }
  Write-Output $file
  return
 }

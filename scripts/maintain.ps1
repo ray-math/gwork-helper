@@ -20,7 +20,7 @@ if($Action -in 'Reset','Remove'){
    $text=[IO.File]::ReadAllText($skill)
    if($text.Contains('<!-- managed by gwork-helper/install-neis-skill.ps1 -->') -and $text.Contains("루트는 $root 이다")){Remove-Item -LiteralPath $skill}
   }
-  foreach($name in 'Gwork 바로열기.lnk',('나이스'+' 바로 열기.lnk')){
+  foreach($name in 'Gwork.lnk','Gwork 바로열기.lnk',('나이스'+' 바로 열기.lnk')){
    $link=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) $name
    if(Test-Path -LiteralPath $link){
     $a=(New-Object -ComObject WScript.Shell).CreateShortcut($link).Arguments

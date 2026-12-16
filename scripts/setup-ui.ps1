@@ -4,7 +4,7 @@ Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsof
 function Show-GworkSetup([switch]$Preview) {
     [xml]$markup = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- Title="Gwork Helper v0.2.1 베타 설치" Width="550" SizeToContent="Height" ResizeMode="NoResize"
+ Title="Gwork Helper v0.2.2 베타 설치" Width="550" SizeToContent="Height" ResizeMode="NoResize"
  WindowStartupLocation="CenterScreen" Background="#F5F8FC" Foreground="#15304B"
  FontFamily="Malgun Gothic" FontSize="14" UseLayoutRounding="True">
  <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -161,10 +161,10 @@ function Complete-GworkSetup {
             $code = 3
             $message = '설정은 저장됐지만 로그인을 확인하지 못했습니다. 인증 프로그램과 인증서 유효기간을 확인하세요. 암호를 바꾸려면 설치를 다시 요청하세요.'
             switch -Regex ($reply.code) {
-                '^(EDGE_MEMORY_UNAVAILABLE|HOST_MEMORY_UNAVAILABLE|HOST_RESOURCES_UNAVAILABLE)$' { $message = 'Windows에서 실행 자원을 확보하지 못했습니다. 사용하지 않는 앱을 닫고 gwork-helper를 실행하세요. 다시 설치할 필요는 없습니다.' }
+                '^(EDGE_MEMORY_UNAVAILABLE|HOST_MEMORY_UNAVAILABLE|HOST_RESOURCES_UNAVAILABLE)$' { $message = 'Windows에서 실행 자원을 확보하지 못했습니다. 사용하지 않는 앱을 닫고 Gwork를 실행하세요. 다시 설치할 필요는 없습니다.' }
                 '^CERT_(LIST_EMPTY|SELECTION_REQUIRED)$' { $message = '업무포털에서 일치하는 인증서 한 개를 찾지 못했습니다. 인증 프로그램과 서명 인증서 저장 위치, 같은 이름의 중복 인증서를 확인하세요.' }
                 '^AUTH_NOT_CONFIRMED$' { $message = '인증을 시도했지만 완료를 확인하지 못했습니다. 암호를 다시 보내지 않았습니다. 인증 프로그램과 암호를 확인하세요.' }
-                '^PORTAL_ONLY$' { $message = '업무포털이 이미 열려 있습니다. gwork-helper로 연결을 확인하세요.' }
+                '^PORTAL_ONLY$' { $message = '업무포털이 이미 열려 있습니다. 업무포털에서 나이스를 열어 연결을 확인하세요.' }
                 '^SESSION_NOT_READY$' { $message = '로그인 후 나이스 화면이 아직 준비되지 않았습니다. 열려 있는 전용 창을 확인하세요.' }
             }
             if ($reply.code -match '^[A-Z_]{2,64}$') { $message += " ($($reply.code))" }

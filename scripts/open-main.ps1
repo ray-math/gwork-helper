@@ -38,7 +38,7 @@ function Show-NeisFailure([string]$Code) {
         default { '나이스 창을 열 수 없습니다. 도우미에 아래 오류 코드를 알려 주세요.' }
     }
     $shell = New-Object -ComObject WScript.Shell
-    $caption=if($Portal){'Gwork 바로열기'}else{'gwork-helper'}
+    $caption='Gwork'
     [void]$shell.Popup(($message + [Environment]::NewLine + $Code), 0, $caption, 48)
 }
 

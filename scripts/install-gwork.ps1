@@ -42,7 +42,14 @@ try {
         $worker.Dispose()
         if (!$PrepareOnly) { $window.Close() }
     }
-    if ($PrepareOnly) { & $runtime -Check; return }
+    if ($PrepareOnly) {
+        & $runtime -Check
+        if (Test-Path -LiteralPath (Join-Path $root 'private\profile.json')) {
+            try { $null = & (Join-Path $PSScriptRoot 'gwork-shell.ps1') -Shortcut -MigrateOnly }
+            catch { Write-Warning '기존 바탕화면 바로가기는 그대로 뒀습니다.' }
+        }
+        return
+    }
     & (Join-Path $PSScriptRoot 'setup-neis.ps1') -Wizard
     exit $LASTEXITCODE
 } catch {

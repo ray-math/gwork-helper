@@ -181,8 +181,8 @@ function mount({key,initial,origin}){
   Object.defineProperty(window,key,{value:(op,node)=>{
     if(op==='recycle'||op==='retire'||op==='expire'){
       const visible=selector=>[...document.querySelectorAll(selector)].some(n=>n.getClientRects().length&&n.checkVisibility({visibilityProperty:true,opacityProperty:true}));
-      if(state!=='idle'||(task&&op!=='expire')||userEdited||document.querySelector('dialog[open]')||
-        visible('[role=dialog],[role=alertdialog]'))return 'unavailable';
+      if(state!=='idle'||(task&&op!=='expire')||userEdited)return 'unavailable';
+      if(document.querySelector('dialog[open]')||visible('[role=dialog],[role=alertdialog]'))return 'dialog';
       if(visible('[aria-busy=true],.cl-loadmask'))return 'loading';
       if(op==='expire')setTask(false);
       recycling=op==='recycle';

@@ -81,7 +81,8 @@ function controller(session,control,config){
   }
   const taskUrl='https://gwe.neis.go.kr/jsp/main.jsp';
   const available=p=>!p.isClosed()&&p.url().split('#')[0]===taskUrl;
-  // A transient loading mask must not orphan a completed AI page.
+  // Keep completed pages out of rotation until their report or loading mask clears.
+  const temporary=state=>state==='loading'||state==='dialog';
   const pending=new Map();
   function defer(page,guard,delay=300){
     if(!available(page)||pending.has(page))return;
@@ -89,7 +90,7 @@ function controller(session,control,config){
       pending.delete(page);
       if(!available(page))return;
       const state=await guard.canRetire();
-      if(state==='loading')defer(page,guard,Math.min(delay*3,15000));
+      if(temporary(state))defer(page,guard,Math.min(delay*3,5000));
       else if(state==='idle')await release({page,guard},true);
     },delay);
     pending.set(page,timer.unref());
@@ -98,12 +99,17 @@ function controller(session,control,config){
   // concurrent start. Check ownership on that page again before closing.
   async function release({page,guard},older=false){
     if(!available(page))return;
+    if(!older){
+      const state=await guard.canRetire();
+      if(temporary(state))return defer(page,guard);
+      if(state!=='idle'||!available(page))return;
+    }
     idle.set(page,guard);
     if(idle.size<2)return;
     const [old,owner]=older?[page,guard]:idle.entries().next().value;
     idle.delete(old);
     const state=await owner.canRetire?.();
-    if(state==='loading')defer(old,owner);
+    if(temporary(state))defer(old,owner);
     if(state==='idle'&&available(old)){
       await old.close().catch(()=>{});
       if(old.isClosed())retired++;
@@ -111,19 +117,23 @@ function controller(session,control,config){
     }
   }
   // An abandoned read may return to the pool. Never resume its old steps on a new page.
-  function arm(id,lane){
+  function arm(id,lane,delay=config.readIdleMs??300000){
     if(lanes.get(id)!==lane||!lane.managed||lane.running)return;
     clearTimeout(lane.timer);
     const timer=lane.timer=setTimeout(async()=>{
       if(!available(lane.page))return;
       const state=await lane.guard.expireRead();
       if(lanes.get(id)!==lane||lane.timer!==timer)return;
-      if(state!=='idle'){arm(id,lane);return;}
+      if(state!=='idle'){
+        if(temporary(state))arm(id,lane,Math.min(delay,5000));
+        else arm(id,lane);
+        return;
+      }
       lanes.delete(id);
       expired.add(id);
       reclaimed++;
-      if(!lane.edited)await release(lane,true);
-    },config.readIdleMs??300000);
+      if(!lane.edited&&!lane.filter)await release(lane,true);
+    },delay);
     timer.unref();
   }
   return async (command,input,disconnected=()=>false)=>{
@@ -160,14 +170,13 @@ function controller(session,control,config){
     if(existing){
       if(action==='open')return {ok:true,id,reused:true};
       if(managed&&(!existing.topic||(topic&&existing.topic!==topic)))fail('TASK_ACTIVE');
-      if(action==='act'&&request.modify)existing.edited=true;
       const result=await existing.run(action,action==='finish'?verified:request,disconnected);
       if(action==='finish'&&lanes.get(id)===existing){
         clearTimeout(existing.timer);
         lanes.delete(id);
-        if(existing.conditions&&verified&&!existing.edited&&result.state==='idle'&&result.saved)
+        if(existing.conditions&&verified&&!existing.edited&&!existing.filtered&&result.state==='idle'&&result.saved)
           readyPanels.set(existing.page,{topic:existing.topic,at:existing.loaded});
-        if(result.state==='idle'&&(!existing.edited||verified))await release(existing);
+        if(result.state==='idle'&&((!existing.edited&&!existing.filter)||verified))await release(existing);
       }
       return {...result,id,...(action==='start'?{reused:true}:{})};
     }
@@ -187,7 +196,7 @@ function controller(session,control,config){
         if(!available(candidate))continue;
         const canRead=input.conditions&&await samePanel(candidate,topic).catch(()=>false);
         const state=canRead?await guard.canRetire():await guard.prepareReuse();
-        if(state==='loading')defer(candidate,guard);
+        if(temporary(state))defer(candidate,guard);
         if(state!=='idle')continue;
         if(disconnected()){await release({page:candidate,guard});fail('SESSION_CONNECTION_LOST');}
         page=candidate;
@@ -218,13 +227,21 @@ function controller(session,control,config){
       await page.getByRole('button',{name:'로그아웃',exact:true}).first().waitFor({timeout:6000});
       if(disconnected())fail('SESSION_CONNECTION_LOST');
       const guard=await require('./takeover.cjs').installTakeover(page);
-      const lane={page,guard,managed,running:0,topic:topic||'_default',edited:!!request?.modify,conditions:input.conditions,loaded};
+      const lane={page,guard,managed,running:0,topic:topic||'_default',edited:false,conditions:input.conditions,loaded};
       const run=pageController({...session,main:page,showMain:()=>session.showPage(page)},guard,{...config,topic:lane.topic,warm});
       lane.run=async(...args)=>{
         clearTimeout(lane.timer);
         lane.timer=null;
         lane.running++;
-        try{return await run(...args);}
+        try{
+          const [op,req]=args;
+          const result=await run(...args);
+          if(op==='act'&&!lane.edited)trackEdits(lane,req,result);
+          return result;
+        }catch(e){
+          if(args[0]==='act'&&args[1].modify)lane.edited=true;
+          throw e;
+        }
         finally{lane.running--;arm(id,lane);}
       };
       expired.delete(id);
@@ -240,6 +257,24 @@ function controller(session,control,config){
       fail(e.safeCode||'TAB_NOT_READY');
     }finally{opening.delete(id);}
   };
+}
+// A scoped selection alone is not proof of a filter. Require a successful
+// query in that same selected panel. A write or failed edit stays protected.
+function trackEdits(lane,request,result){
+  if(!result.ok&&request.modify){lane.edited=true;return;}
+  for(const step of request.steps){
+    const panel=!step.row&&step.within?.role==='tabpanel'&&step.within.name.startsWith('선택됨, ')&&step.within.name;
+    if(step.op==='select'&&panel&&(!lane.filter||lane.filter===panel)){
+      lane.filter=panel;
+      lane.filtered=true;
+    }else if(result.ok&&step.op==='click'&&panel&&panel===lane.filter&&
+        (!step.role||step.role==='button')&&/^(조회|검색)$/.test(step.name)){
+      lane.filter=null;
+    }else if(request.modify&&!['inspect','read','options','rows','assert','reportInfo','reportText'].includes(step.op)){
+      lane.edited=true;
+      return;
+    }
+  }
 }
 function validateTab(input){
   if(!input||typeof input.id!=='string'||!/^[a-zA-Z0-9가-힣_-]{1,32}$/.test(input.id)||
