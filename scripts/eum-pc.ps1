@@ -18,8 +18,8 @@ public class EumPcBox {
  [DllImport("user32.dll")]static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l);
  [StructLayout(LayoutKind.Sequential)]struct Pt{public int x,y;}
  [DllImport("user32.dll")]static extern bool ScreenToClient(IntPtr h,ref Pt p);
- public static void OpenBox(IntPtr h){
- var pos=(IntPtr)((86<<16)|258);
+ public static void OpenBox(IntPtr h,int point){
+ var pos=(IntPtr)point;
  PostMessage(h,512,IntPtr.Zero,pos);PostMessage(h,513,(IntPtr)1,pos);PostMessage(h,514,IntPtr.Zero,pos);
  }
  public static bool Choose(IntPtr h,string name,bool click,bool general){
@@ -56,10 +56,13 @@ $box=@($wins|Where-Object {$_.Current.ClassName -eq 'TFM_ucw_in_out_box.UnicodeC
 if(!$box.Count -and !($wins|Where-Object {$_.Current.ClassName -match '32768|msgbox'})){
  $main=@($wins|Where-Object {$_.Current.ClassName -like 'TFM_ucware_main.*'})
  if($main.Count -ne 1){throw 'EUM_MAIN_REQUIRED'}
- # Personal 100% scale layout verified against this installation. Never click the desktop.
- $panels=@($main[0].FindAll($ts::Descendants,[Windows.Automation.Condition]::TrueCondition)|Where-Object {$_.Current.ClassName -eq 'TPanel' -and $_.Current.BoundingRectangle.Height -eq 140 -and $_.Current.BoundingRectangle.Width -eq 396 -and !$_.Current.IsOffscreen})
+ # Verify toolbar geometry in native client units.
+ $panels=@($main[0].FindAll($ts::Descendants,[Windows.Automation.Condition]::TrueCondition)|Where-Object {$_.Current.ClassName -eq 'TPanel' -and [EumLayout]::Toolbar($_.Current.NativeWindowHandle) -ne 0 -and !$_.Current.IsOffscreen})
  if($panels.Count -ne 1){throw 'EUM_TOOLBAR_CHANGED'}
- [EumPcBox]::OpenBox($panels[0].Current.NativeWindowHandle)
+ $handle=$panels[0].Current.NativeWindowHandle
+ $point=[EumLayout]::Toolbar($handle)
+ if(!$point){throw 'EUM_TOOLBAR_CHANGED'}
+ [EumPcBox]::OpenBox($handle,$point)
  for($j=0;$j -lt 45;$j++){
   Start-Sleep -Milliseconds 100
   $wins=$ae::RootElement.FindAll($ts::Children,[Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty,[int](Get-Process ucware_m).Id))

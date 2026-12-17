@@ -32,6 +32,8 @@ function downloadRoots(home=process.env.GWE_TALK_HOME||path.join(process.env.Sys
     path.join(os.homedir(),'Documents','Messenger Download')];
   if(configured&&path.basename(configured).toLowerCase()==='downloads')
     roots.push(path.join(path.dirname(configured),'Messenger Download'));
+  if(configured&&path.basename(configured).toLowerCase()==='messenger download')
+    roots.push(path.join(path.dirname(configured),'Downloads'));
   return [...new Set(roots.filter(r=>r&&path.isAbsolute(r)&&!/^[/\\]{2}/.test(r)).map(r=>path.normalize(r)))];
 }
 

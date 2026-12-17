@@ -24,6 +24,10 @@
 
 ## 이음톡
 
+- 이음톡에서 발신자가 지정되면 `node scripts/gwe-talk.cjs --sender="발신인" --days=30 --has-attachment`처럼 범위를 좁힌다. 기간·첨부 조건은 필요한 경우만 붙인다. 제목 일부는 --subject, 첨부 없음은 --no-attachment, 로컬에 확인되지 않은 첨부는 --missing. 동일 이름 검색을 본문 전체로 넓히지 않는다.
+- 원본이 필요하면 호스트에서 `./scripts/eum-attachment.ps1 -Sender 발신인 -Subject 원제목 -ReceivedAt 'yyyy-MM-dd HH:mm:ss' -Download` 한 번으로 내PC 받은 쪽지를 확인한다. 수신 시각은 검색 결과 receivedAt을 쓴다. 한 파일만 받으려면 -Index 1(첫 파일), 로컬 확인만 하려면 -Download 생략. VERIFIED_LOCAL은 이름·크기가 일치한 기존 파일, DOWNLOADED_VERIFIED는 실행 후 일치가 확인된 파일이다. 미확인 시 stage·state를 보고, 승인 거절과 창·저장 오류를 구분한다. 처음 목록에 없으면 원제목으로 검색한 뒤 발신인과 시각을 대조하고 검색어를 복구한다. 전체 저장 시 누락된 첨부만 순서대로 확인한다. EXISTING_SEARCH_PRESERVED는 기존 검색 유지, UNSUPPORTED_FILE_LAYOUT은 배치 불일치 또는 행이 화면 밖인 경우다. DOWNLOAD_UNVERIFIED는 저장 미확인이며 기한 만료로 단정하거나 연속 재시도하지 않는다.
+
+
 이음은 발송 요청도 검토할 초안까지만 준비하고 실제 전송은 사용자가 한다. 전송 단추를 실행하거나 별도 발송 경로를 만들지 않는다.
 - 개인·단체 쪽지는 title, content, 선택 사항인 attachments(경로 배열)를 JSON으로 scripts/eum-draft.ps1 -School 소속학교 -Name 이름1,이름2 에 전달한다. 기관 탭 명단과 수신자 전원을 대조한다. 인용 문구는 -OriginalText로 비교한다. 파일 선택 후 작성창 목록까지 대조한다. attachmentStatus가 unverified이면 재첨부하지 말고 발송 전 확인할 파일을 알린다.
 - 기본 폴더는 내PC 쪽지함이다. scripts/eum-pc.ps1 recv 또는 send로 이동한다. 답장은 기관 검색 없이 받은 원문의 발신인·제목으로 `scripts/eum-reply.ps1 -Name 발신인 -Subject 원제목 -Content 답장` 한 번. 동명·동제목은 -ReceivedAt 'yyyy-MM-dd HH:mm:ss', 첨부는 -Attachment 경로1,경로2. 원문 포함은 예로 유지하고 위에만 작성한다. 내그룹은 scripts/eum-group.ps1 -Group 그룹명 -OpenDraft로 명단을 확인한다.

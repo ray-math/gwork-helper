@@ -153,7 +153,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
     const {reused}=await editor.openOnce(name,async()=>{
       opened=page.waitForEvent('popup',{timeout:4500}).catch(()=>null);
       await withTarget(page,link,()=>link.click({timeout:3200}));
-    },check);
+    },check,true);
     if(reused)return {opened:true,editor:'WXSClient',reused:true,saved:false};
     const popup=await opened;
     if(popup)await popup.waitForLoadState('domcontentloaded',{timeout:5000}).catch(()=>{});
@@ -421,7 +421,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
       const a=n.closest('td a'),norm=s=>s.trim().replace(/\s+/g,' ');
       return !!a&&norm(a.innerText)===norm(t)&&norm(a.title)===norm(t+' 새창열기');
     },row))fail('PORTAL_TARGET_INVALID');
-    const {reused}=await editor.openOnce(name,click,check);
+    const {reused}=await editor.openOnce(name,click,check,true);
     return {opened:true,reused};
   }
   if(op==='open'&&row===name&&name.length>12&&await target.evaluate(n=>!!n.closest('td a')&&n.closest('a').title.includes('문서열기'))){

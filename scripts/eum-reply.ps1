@@ -1,9 +1,11 @@
 ﻿param([string]$School,[string]$ReceivedAt,[Parameter(Mandatory)][string]$Name,
-      [Parameter(Mandatory)][string]$Subject,[string]$Content,[string[]]$Attachment,[switch]$InspectOnly,[switch]$ContinueReply)
+      [Parameter(Mandatory)][string]$Subject,[string]$Content,[string[]]$Attachment,[switch]$InspectOnly,[switch]$ContinueReply,[switch]$OpenOnly)
+if($OpenOnly -and ($ContinueReply -or $Content -or $Attachment -or $InspectOnly)){throw "OPEN_ONLY_CONFLICT"}
 $ErrorActionPreference='Stop'
 $eumGate=[Threading.Mutex]::new($false,'Local\GworkPersonal.Eum.UI')
 $hasGate=$false
 $focus=$null
+$searchHandle=0
 try {
  try {$hasGate=$eumGate.WaitOne(45000)} catch [Threading.AbandonedMutexException] {$hasGate=$true}
  if(!$hasGate){throw 'EUM_BUSY_NO_ACTION'}
@@ -97,18 +99,41 @@ function Get-Elements($n){Get-EumNodes $n}
 function Get-ReplyWindow($class){
  Get-EumWindows|Where-Object {$_.Current.ClassName -eq "TFM_ucw_$class.UnicodeClass" -and $_.Current.NativeWindowHandle -notin $prior}
 }
+function Set-InboxQuery([int]$hwnd,[string]$query){
+ if([EumReply]::SendMessage($hwnd,12,0,$query) -ne 1 -or [EumReply]::Value($hwnd) -cne $query){throw 'SEARCH_INPUT_FAILED'}
+ foreach($m in 256,257){if(![EumReply]::PostMessage($hwnd,$m,13,1)){throw 'SEARCH_SUBMIT_FAILED'}}
+}
+function Find-InboxSearch {
+ $box=@(Get-EumWindow 'TFM_ucw_in_out_box.UnicodeClass')
+ if($box.Count -ne 1){throw 'INBOX_UNAVAILABLE'}
+ $combo=@(Get-EumNodes $box[0]|Where-Object {$_.Current.ClassName -eq 'TOnUniComboEditNOEDIT.UnicodeClass' -and !$_.Current.IsOffscreen})
+ if($combo.Count -ne 1){throw 'SEARCH_CONTROL_UNAVAILABLE'}
+ $bar=[Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($combo[0])
+ $ed=@(Get-EumNodes $bar|Where-Object {$_.Current.ClassName -eq 'TTntEdit.UnicodeClass' -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen})
+ if($ed.Count -ne 1){throw 'SEARCH_CONTROL_UNAVAILABLE'}
+ return $ed[0].Current.NativeWindowHandle
+}
 $pattern='^(?:RE(?:\(\d+\))?|답장)\s*:\s*'+[Regex]::Escape(($Subject -replace '^(?:RE(?:\(\d+\))?|답장)\s*:\s*',''))+'$'
 $prior=@()
 $existing=$false
 if(!$ContinueReply){
  for($i=0;;$i++){
   try{$null=[EumReply]::Row($lh,$Subject,$Name,$sentTime,$recvTime,$false);break}
-  catch{if($i -ge 8 -or $_.Exception.GetBaseException().Message -notin 'inbox size','not in active inbox page'){throw};Start-Sleep -Milliseconds 70}
+  catch{
+   if($i -ge 28 -or $_.Exception.GetBaseException().Message -notin 'inbox size','not in active inbox page'){throw}
+   if($i -eq 2){
+    $hSearch=Find-InboxSearch
+    if([EumReply]::Value($hSearch)){throw 'EXISTING_SEARCH_PRESERVED'}
+    $searchHandle=$hSearch
+    Set-InboxQuery $searchHandle $Subject
+   }
+   Start-Sleep -Milliseconds 80
+  }
  }
  if($InspectOnly){return '{"senderVerified":true,"sent":false}'}
  $wins=Get-EumWindows
  if($wins|Where-Object {$_.Current.ClassName -in @('TFM_ucw_recv_msg.UnicodeClass','TFM_ucw_msgbox.UnicodeClass','#32768','#32770')}){throw 'existing message window preserved'}
- foreach($editor in (Get-EumWindow 'TFM_ucw_send_msg.UnicodeClass')){
+ foreach($editor in $(if(!$OpenOnly){Get-EumWindow 'TFM_ucw_send_msg.UnicodeClass'})){
   if(Get-EumNodes $editor|Where-Object {$_.Current.ClassName -eq 'TTntEdit.UnicodeClass' -and [EumReply]::Value($_.Current.NativeWindowHandle) -match $pattern}){
    if($Attachment){throw 'existing reply: check attachments'}
    $existing=$true
@@ -125,6 +150,7 @@ if(!$ContinueReply){
   if($msg.Count -or (Get-ReplyWindow msgbox)){break}
  }
  if($msg.Count -ne 1 -or !$msg[0].Current.IsEnabled){throw 'received message not verified'}
+ if($OpenOnly){return $msg[0].Current.NativeWindowHandle}
  $nodes=Get-EumNodes $msg[0]
  $reply=@($nodes|Where-Object {$_.Current.Name -ceq '답장' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen})
  if($reply.Count -eq 1){$reply[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
@@ -197,6 +223,11 @@ if($items.Count){
 $status=Get-EumAttachmentStatus $replyWindows[0] $items ([EumReply]) $memo[0] $title
 @{filesSelected=$items.Count;attachmentStatus=$status;replyVerified=($status -ne 'unverified');originalPreserved=$true;draftWindow=$id;sent=$false}|ConvertTo-Json -Compress
 } finally {
+ if($searchHandle){
+  try{
+   if((Find-InboxSearch) -eq $searchHandle -and [EumReply]::Value($searchHandle) -ceq $Subject){Set-InboxQuery $searchHandle ''}
+  }catch{Write-Warning 'SEARCH_RESTORE_UNVERIFIED'}
+ }
  if($focus){$focus.Dispose()}
  if($hasGate){$eumGate.ReleaseMutex()}
  $eumGate.Dispose()

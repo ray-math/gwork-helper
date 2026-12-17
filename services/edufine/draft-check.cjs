@@ -1,4 +1,11 @@
 'use strict';
+function validDisclosure({disclosure,nonDisclosureReasons:reasons}){
+  if(!['공개','부분공개','비공개'].includes(disclosure)||!Array.isArray(reasons))return false;
+  if(disclosure==='공개')return reasons.length===0;
+  if(!reasons.length||reasons.length>8||new Set(reasons).size!==reasons.length)return false;
+  return Array.from(reasons).every(n=>Number.isInteger(n)&&n>=1&&n<=8);
+}
+
 // Compare facts from the source, the proposed draft and the saved list separately.
 // This command never edits the client or authorizes dispatch.
 function review(x){
@@ -7,6 +14,14 @@ function review(x){
     !Array.isArray(x.related)||!x.related.every(valid)||typeof x.autoSend!=='boolean')
     return {ok:false,code:'DRAFT_INPUT_INVALID'};
   const issues=[];
+  const checkCard=x.taskCard!==undefined;
+  const checkDisclosure=x.disclosure!==undefined||x.nonDisclosureReasons!==undefined;
+  if(checkCard&&!valid(x.taskCard))issues.push('TASK_CARD_INVALID');
+  const disclosureValid=checkDisclosure&&validDisclosure(x);
+  if(checkDisclosure&&!disclosureValid)issues.push('DISCLOSURE_INVALID');
+  const fileModes=x.attachmentDisclosure;
+  if(fileModes!==undefined&&(!disclosureValid||!Array.isArray(fileModes)||fileModes.length!==x.expectedFiles?.length||
+    !fileModes.every(mode=>mode==='공개'||mode==='비공개')))issues.push('ATTACHMENT_DISCLOSURE_INVALID');
   const external=['외부시행','대외시행'].includes(x.route);
   const mode=external?'대외시행':'내부결재';
   if(x.requiredRoute!==undefined&&x.requiredRoute!==(external?mode:x.route))issues.push('ROUTE_MISMATCH');
@@ -38,6 +53,16 @@ function review(x){
       reopened.folder!=='임시저장')issues.push('DRAFT_IDENTITY_UNVERIFIED');
     if(reopened?.mode!==mode||reopened?.recipient!==recipient)issues.push('SAVED_ROUTE_MISMATCH');
     if(reopened?.autoSend!==x.autoSend)issues.push('SAVED_AUTO_SEND_MISMATCH');
+    if(checkCard&&reopened?.taskCard!==x.taskCard)issues.push('SAVED_TASK_CARD_MISMATCH');
+    if(fileModes!==undefined&&JSON.stringify(reopened?.attachmentDisclosure)!==JSON.stringify(fileModes))
+      issues.push('SAVED_ATTACHMENT_DISCLOSURE_MISMATCH');
+    if(disclosureValid){
+      // A set of checked grounds can be returned in a different order.
+      if(!reopened||!validDisclosure(reopened)||reopened.disclosure!==x.disclosure||
+        reopened.nonDisclosureReasons.length!==x.nonDisclosureReasons.length||
+        x.nonDisclosureReasons.some(n=>!reopened.nonDisclosureReasons.includes(n)))
+        issues.push('SAVED_DISCLOSURE_MISMATCH');
+    }
   }
   const reopenedSettingsMatch=reopened===undefined?null:!issues.length;
   // The pre-save picker cannot prove which files survived a save or rewrite.

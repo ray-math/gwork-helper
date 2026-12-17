@@ -21,15 +21,33 @@ async function viewer(title){
 }
 // Cover the delay between a protocol click, browser consent, and the native window.
 const pending=new Map();
-async function openOnce(title,click,check){
+async function confirmClose(before,title){
+  if(!before.ids?.length)return;
+  const pid=before.windows?.[0]?.pid;
+  const args=pid?['-EditorId',String(pid)]:['-ExcludeIds',before.ids.join(','),'-WaitMs','3000'];
+  const {stdout}=await require('node:util').promisify(execFile)('powershell.exe',
+    ['-NoProfile','-NonInteractive','-File',path.join(__dirname,'wxs-close.ps1'),...args],
+    {windowsHide:true,timeout:8000,env:{...process.env,NEIS_DOC_TITLE:title}});
+  if(stdout.includes('WXS_CLOSE_FAILED'))fail('WXS_CLOSE_FAILED');
+}
+async function openOnce(title,click,check,draft=false){
   const before=await module.exports.viewer(title);
   await check();
-  if(before.starts.length){pending.delete(title);return {reused:true,before};}
+  if(before.starts.length){
+    pending.delete(title);
+    if(draft&&before.ids.length>1)await module.exports.confirmClose(before,title);
+    return {reused:true,before};
+  }
   const now=Date.now();
   for(const [key,until] of pending)if(until<=now)pending.delete(key);
   if(pending.has(title))fail('WXS_OPEN_PENDING');
   pending.set(title,now+30000);
   await click();
+  if(draft&&before.ids.length){
+    await check();
+    try{await module.exports.confirmClose(before,title);}
+    catch(e){if(e.safeCode==='WXS_CLOSE_FAILED')pending.delete(title);throw e;}
+  }
   return {reused:false,before};
 }
 async function card(title,before,state,mode){
@@ -104,4 +122,4 @@ async function documentDirectory(title,work){
   if(!stat.isDirectory()||stat.isSymbolicLink())fail('WXS_INVALID_PATH');
   return dest;
 }
-module.exports={withViewer,card,saveBody,documentDirectory,viewer,openOnce,closeViewer};
+module.exports={confirmClose,withViewer,card,saveBody,documentDirectory,viewer,openOnce,closeViewer};

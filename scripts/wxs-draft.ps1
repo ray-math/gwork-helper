@@ -1,6 +1,14 @@
 ﻿using namespace System.Windows.Automation
-param([int]$EditorId,[string]$Title='표준서식(결재4인,협조4인)',[switch]$Details,[ValidateSet('Inspect','Verify','Benchmark','Import','Save','Dialogs','Choose','SkipRestore','CancelClose','Success','Confirm','Expand','Directory','AddOffice','ApplyOffice','Seal','SaveTest','ConfirmTest','AutoTest','AutoReset','AutoNotice','Recipient','Rewrite','Info','SetTitle','FileControls','Attach','ChooseFiles','VerifyFiles')][string]$Action='Inspect',[string]$Path,[string]$SourceTitle,[string]$Recipient,[string]$Node,[string]$ExpectedTitle)
+param([int]$EditorId,[string]$Title='표준서식(결재4인,협조4인)',[switch]$Details,[ValidateSet('Inspect','Verify','Benchmark','Import','Save','Dialogs','Choose','SkipRestore','ConfirmClose','Success','Confirm','Expand','Directory','AddOffice','ApplyOffice','Seal','SaveTest','ConfirmTest','AutoTest','AutoReset','AutoNotice','Recipient','Rewrite','Info','SetTitle','ReadSettings','OpenTaskCard','SelectTaskCard','SetDisclosure','VerifySettings','FileControls','Attach','ChooseFiles','VerifyFiles')][string]$Action='Inspect',[string]$Path,[string]$SourceTitle,[string]$Recipient,[string]$Node,[string]$ExpectedTitle)
 $ErrorActionPreference='Stop'
+# The native close prompt needs no MSHTML worker.
+if($Action -eq 'ConfirmClose'){
+ if(!$EditorId){throw 'WXS_PID_REQUIRED'}
+ $result=& ./scripts/wxs-close.ps1 -EditorId $EditorId -WaitMs 400
+ if(!$result){throw 'WXS_CLOSE_NOT_PRESENT'}
+ $result
+ return
+}
 # MSHTML dispatch requires Windows PowerShell. Forward only bound values as data.
 if ($PSVersionTable.PSEdition -eq 'Core') {
  $opts=@{}
@@ -26,8 +34,13 @@ $apps=@(Get-Process WXSClient | Where-Object {$_.Path -eq $exe -and (!$EditorId 
 if ($apps.Count -ne 1){throw 'WXS_TARGET_UNCONFIRMED'}
 $app=$apps[0]
 $root=[AutomationElement]::FromHandle($app.MainWindowHandle)
+if(!$root.Current.IsEnabled -and $Action -in 'Inspect','Dialogs','Success'){
+ $notice=& ./scripts/wxs-close.ps1 -EditorId $app.Id
+ if($notice){$notice;return}
+}
 $timer=[Diagnostics.Stopwatch]::StartNew()
 . ([scriptblock]::Create([IO.File]::ReadAllText((Resolve-Path 'scripts/wxs-locator.ps1').Path)))
+. ([scriptblock]::Create([IO.File]::ReadAllText((Resolve-Path 'scripts/wxs-settings.ps1').Path)))
 # Revalidate the marked copy at each transition, including modal dialogs.
 function Test-ExternalCopy($page){
  if(!$EditorId -or !$SourceTitle -or !$Recipient -or $page.location.protocol -ne 'https:' -or $page.location.hostname -ne 'klef.gwe.go.kr'){return $false}
@@ -69,7 +82,7 @@ function Get-VerifiedBody($file,$record) {
 function Get-Parts($el) {
  $el.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition)
 }
-if($Action -in 'Choose','ChooseFiles','SkipRestore','CancelClose','AutoNotice','Success'){
+if($Action -in 'Choose','ChooseFiles','SkipRestore','AutoNotice','Success'){
 Add-Type -ReferencedAssemblies Accessibility -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -115,6 +128,7 @@ using System.Windows.Automation;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 public static class DraftNotice {
+ [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr child);
  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint cmd);
  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
  public static bool Matches(string text,string action,string title) {
@@ -123,6 +137,7 @@ public static class DraftNotice {
   if(action=="remove")return Regex.IsMatch(t,@"^(선택(하신|한|된))?(첨부|붙임)(파일|문서)(을|를)?삭제하시겠습니까\?$");
   if(action!="overwrite"||String.IsNullOrWhiteSpace(title))return false;
   string name=Regex.Replace(title,@"\s+","");
+  if(t=="임시보관함에이미'"+name+"'문서가있습니다.기존문서를이문서로바꾸시겠습니까?")return true;
   string msg=t.Replace(name,"").Trim('\'','"','[',']','(',')');
   return Regex.IsMatch(msg,@"^(동일한|같은|동일)?(이름|파일명|문서명|제목)?(의|으로|인)?(이미)?(임시저장(된|한)?)?(파일|문서|기안문|기안문서)?(이|가)?(이미)?(존재합니다|있습니다|저장되어있습니다|있습니다만)[.,]?(기존(파일|문서)(을|를)?)?(덮어쓰시겠습니까|덮어쓰기하시겠습니까|덮어쓰겠습니까|덮어씌우시겠습니까|덮어쓸까요|바꾸시겠습니까)\?$")
      && (t.Contains(name)||Regex.IsMatch(t,"문서명|임시저장|같은이름|동일한이름|동일파일명|동일한파일명|같은파일명|같은제목|동일한제목"));
@@ -132,12 +147,16 @@ public static class DraftNotice {
    Stopwatch timer=Stopwatch.StartNew();
    while(timer.ElapsedMilliseconds<5500) {
     try {
-     var windows=AutomationElement.RootElement.FindAll(TreeScope.Children,new PropertyCondition(AutomationElement.ProcessIdProperty,pid));
+     var parent=AutomationElement.FromHandle((IntPtr)hwnd);
+     if(parent.Current.ProcessId!=pid)return;
+     var windows=parent.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ClassNameProperty,"#32770"));
+     if(windows.Count==0)windows=AutomationElement.RootElement.FindAll(TreeScope.Children,new PropertyCondition(AutomationElement.ProcessIdProperty,pid));
      foreach(AutomationElement d in windows){
       var v=d.Current;
-      if(v.ClassName!="#32770"||!v.IsEnabled||v.IsOffscreen||v.NativeWindowHandle==hwnd)continue;
+      if(v.ProcessId!=pid||v.ClassName!="#32770"||!v.IsEnabled||v.IsOffscreen||v.NativeWindowHandle==hwnd)continue;
       IntPtr owner=GetWindow((IntPtr)v.NativeWindowHandle,4);
-      if(owner!=(IntPtr)hwnd&&(owner==IntPtr.Zero||GetWindow(owner,4)!=(IntPtr)hwnd))continue;
+      if(owner!=(IntPtr)hwnd && (owner==IntPtr.Zero||GetWindow(owner,4)!=(IntPtr)hwnd)
+         && !IsChild((IntPtr)hwnd,(IntPtr)v.NativeWindowHandle))continue;
       string text="";int ok=0;bool cancel=false;
       foreach(AutomationElement c in d.FindAll(TreeScope.Descendants,Condition.TrueCondition)){
        var x=c.Current;
@@ -242,15 +261,6 @@ if($Action -eq 'SkipRestore'){
  "restoreSkipped=true"
  return
 }
-if($Action -eq 'CancelClose'){
- $items=@(Get-Parts $root)
- $null=Get-One @($items|Where-Object {$_.Current.ClassName -eq 'Static' -and $_.Current.Name -ceq '열려있는 기안/결재기를 닫습니다.'})
- $button=Get-One @($items|Where-Object {$_.Current.ClassName -eq 'Button' -and $_.Current.Name -ceq '취소'})
- if(!$EditorId){throw 'UNKNOWN_NOTICE'}
- [NativeField]::Invoke($button.Current.NativeWindowHandle)
- "closeCancelled=true"
- return
-}
 if($Action -eq 'AutoNotice'){
  $items=@(Get-Parts $root)
  $msg=Get-One @($items|Where-Object {$_.Current.ClassName -eq 'Static' -and $_.Current.Name -match '^\(주의\) 자동발송을 설정한 경우'})
@@ -267,6 +277,7 @@ if($Action -eq 'Success'){
  if(!$EditorId -or $button.Current.Name -cne '확인'){throw 'UNKNOWN_NOTICE'}
  [NativeField]::Invoke($button.Current.NativeWindowHandle)
  "notice=success"
+ if(!$app.HasExited){& ./scripts/wxs-close.ps1 -EditorId $app.Id -WaitMs 350}
  return
 }
 if($Action -eq 'Dialogs'){
@@ -318,6 +329,26 @@ public static class WebDocument {
 }
 '@
 if($pane.Count -ne 1){
+ if($Action -eq 'SelectTaskCard'){
+  if($pane.Count -ne 2 -or !$Path){throw 'TASK_PICKER_REQUIRED'}
+  $request=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path (Split-Path $Path) 'draft.json') | ConvertFrom-Json
+  Assert-WxsRequest $request
+  $picker=$null
+  $main=$null
+  foreach($part in $pane){
+   $view=[WebDocument]::Read([IntPtr]$part.Current.NativeWindowHandle)
+   if($view.location.protocol -ne 'https:' -or $view.location.hostname -ne 'klef.gwe.go.kr'){throw 'WXS_WRONG_ORIGIN'}
+   if($view.location.pathname -ceq '/keris_ui/taskChoiseTaskNexacroRP.do'){$picker=$view}
+   elseif($view.getElementById('Sj').tagName -eq 'INPUT'){$main=$view}
+  }
+  if(!$main -or !$picker){throw 'TASK_PICKER_REQUIRED'}
+  if(!$request.title -or $main.getElementById('Sj').value -cne $request.title -or
+     $main.getElementById('recpList').innerText.Trim() -cne $request.recipient -or $main.getElementById('Sj').readOnly){throw 'WXS_DRAFT_MISMATCH'}
+  Select-WxsTaskCard $picker $request.taskCard
+  'cardSelectionRequested=true'
+  return
+ }
+ if($Action -in 'ReadSettings','OpenTaskCard','SetDisclosure','VerifySettings'){throw 'WXS_DIALOG_PENDING'}
  if($Action -in 'Verify','Benchmark'){throw 'WXS_DIALOG_PENDING'}
  foreach($p in $pane){
  $dialog=[WebDocument]::Read([IntPtr]$p.Current.NativeWindowHandle)
@@ -406,6 +437,9 @@ if($pane.Count -ne 1){
    if($owner.location.hostname -ne 'klef.gwe.go.kr' -or $owner.getElementById('Sj').value -cne $name -or $owner.getElementById('recpList').innerText.Trim() -cne '내부결재'){throw 'SAVE_OWNER_MISMATCH'}
    if((Get-FileCount $owner) -ne $record.attachments.Count){throw 'ATTACHMENT_COUNT_MISMATCH'}
    if($record.attachments.Count){Confirm-DraftFiles $owner $Path}
+   if($record.PSObject.Properties.Name -match '^(taskCard|disclosure|nonDisclosureReasons|attachmentDisclosure)$'){
+    Assert-WxsSettings $record (Read-WxsSettings $owner)
+   }
    $save=Get-One @($dialog.getElementsByTagName('a')|Where-Object {([string]$_.innerText).Trim() -ceq '저장' -and $_.offsetWidth -gt 0})
    $watcher=[DraftNotice]::Watch($root.Current.NativeWindowHandle,$EditorId,'overwrite',$name)
    $save.click()
@@ -426,6 +460,12 @@ $hwp=$frame.getElementById('editor1').object
 $subject=(Element 'Sj').value
 $body=$hwp.GetFieldText('본문')
 $ct=$hwp.GetFieldText('결재제목')
+if($Action -eq 'SelectTaskCard'){throw 'TASK_PICKER_REQUIRED'}
+if($Action -eq 'ReadSettings'){
+ if(!$ExpectedTitle -or $subject -cne $ExpectedTitle -or $ct -cne $ExpectedTitle){throw 'WXS_DRAFT_MISMATCH'}
+ Read-WxsSettings $doc | ConvertTo-Json -Compress
+ return
+}
 if($Action -eq 'FileControls'){
  if(!$EditorId){throw 'EDITOR_REQUIRED'}
  foreach($t in 'a','button','input','object','iframe','span','div','table','ul','select'){
@@ -501,6 +541,30 @@ if($Path){
  }
  "exact=$((Compact $body) -ceq $expected)"
 }
+if($Action -in 'OpenTaskCard','SetDisclosure','VerifySettings'){
+ if(!$Path -or !$data.title -or $subject -cne $data.title -or $ct -cne $data.title -or
+    !$data.recipient -or (Element 'recpList').innerText.Trim() -cne $data.recipient -or
+    (Compact $body) -cne $expected){throw 'WXS_DRAFT_MISMATCH'}
+ Assert-WxsRequest $data
+ if($Action -eq 'VerifySettings'){
+  if((Get-FileCount $doc) -ne $data.attachments.Count){throw "ATTACHMENT_COUNT_MISMATCH"}
+  if($data.attachments.Count){Confirm-DraftFiles $doc $Path}
+  $observed=Read-WxsSettings $doc
+  Assert-WxsSettings $data $observed
+  $observed | ConvertTo-Json -Compress
+  return
+ }
+ if(!$root.Current.IsEnabled -or (Element 'Sj').readOnly -or !(Get-WxsControl $doc 'savetmpr' '임시저장' Link)){throw 'EDITABLE_DRAFT_REQUIRED'}
+ if($Action -eq 'OpenTaskCard'){
+  if(!$data.taskCard){throw 'TASK_CARD_REQUIRED'}
+  $chooser=Element 'aChooseTkcrd'
+  if(!$chooser.offsetWidth -or $chooser.disabled -or $chooser.getElementsByTagName('img').item(0).title -cne '과제카드선택(새창열기)'){throw 'CARD_CONTROL_UNAVAILABLE'}
+  $chooser.click()
+  return
+ }
+ Set-WxsDisclosure $doc $data | ConvertTo-Json -Compress
+ return
+}
 if($Action -eq 'Info'){
  $tab=Get-One @($doc.getElementsByTagName('a') | Where-Object {$_.title -ceq '결재정보' -and $_.offsetWidth -gt 0})
  $tab.click()
@@ -556,6 +620,9 @@ if($Action -eq 'Save'){
  $count=Get-One @($doc.getElementsByTagName('a')|Where-Object {$_.title -eq '결재정보'})
  if(!$EditorId -or !$data.title -or $subject -cne $data.title -or $ct -cne $data.title -or !$internal -or $data.recipient -cne '내부결재' -or (Element 'recpList').innerText.Trim() -cne '내부결재' -or (Compact $count.innerText) -ne ('결재정보'+$data.attachments.Count) -or (Compact $body) -cne $expected){throw 'WXS_DRAFT_MISMATCH'}
  if($data.attachments.Count){Confirm-DraftFiles $doc $Path}
+ if($data.PSObject.Properties.Name -match '^(taskCard|disclosure|nonDisclosureReasons|attachmentDisclosure)$'){
+  Assert-WxsSettings $data (Read-WxsSettings $doc)
+ }
  Invoke-DraftLink 'savetmpr' '임시저장'
  "saveRequested=true"
 }

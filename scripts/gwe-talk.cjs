@@ -4,13 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const fail = code => { throw Object.assign(new Error(code), {safeCode:code}); };
 const utcKey = ms => new Date(ms).toISOString().replace(/\D/g,'').slice(0,14);
-function koreanTime(raw){
+function koreanTime(raw,seconds=false){
   const parts = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/.exec(raw);
   if(!parts)return null;
   const [,y,m,d,h,i,s]=parts;
   const time=Date.UTC(+y,m-1,+d,+h,+i,+s);
   if(!Number.isFinite(time)||utcKey(time)!==raw.slice(0,14))return null;
-  return new Date(time+9*3600000).toISOString().slice(0,16).replace('T',' ');
+  return new Date(time+9*3600000).toISOString().slice(0,seconds?19:16).replace('T',' ');
 }
 const clean = text => String(text??'').replace(/[\x00-\x1f\s]+/g,' ').trim();
 const redact = text => clean(text)
@@ -19,9 +19,16 @@ const redact = text => clean(text)
   .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,'[이메일]')
   .replace(/https?:\/\/\S+/gi,'[링크]');
 const {parseAttachments,downloadRoots}=require('./gwe-attachments.cjs');
-function search({file,name,terms,days,offset=0,csv=false,recent=false,roots,direction='both',now=Date.now()}){
+function search({file,name,terms,days,offset=0,csv=false,recent=false,roots,sender,subject,hasAttachment,missing=false,direction,now=Date.now()}){
   if(typeof name!=='string'||!name.trim())fail('PROFILE_REQUIRED');
-  if(!Array.isArray(terms)||(!csv&&!recent&&!terms.length)||(recent&&(csv||!days||days>7))||terms.length>5||terms.some(t=>typeof t!=='string'||!t.trim()||t.length>80)||
+  const filtered=sender!==undefined||subject!==undefined||hasAttachment!==undefined||missing;
+  if(direction===undefined)direction=filtered?'recv':'both';
+  for(const value of [sender,subject]){
+    if(value!==undefined&&(typeof value!=='string'||!clean(value)||value.length>200))fail('INVALID_SEARCH');
+  }
+  if((hasAttachment!==undefined&&typeof hasAttachment!=='boolean')||typeof missing!=='boolean'||
+    (missing&&hasAttachment===false)||(filtered&&direction!=='recv'))fail('INVALID_SEARCH');
+  if(!Array.isArray(terms)||(!csv&&!recent&&!terms.length&&!filtered)||(recent&&(csv||!days||days>7))||terms.length>5||terms.some(t=>typeof t!=='string'||!t.trim()||t.length>80)||
     !Number.isSafeInteger(offset)||offset<0||(days!==undefined&&(!Number.isInteger(days)||days<1||days>3650))||!['recv','send','both'].includes(direction))fail('INVALID_SEARCH');
   const words=terms.map(clean);
   if(words.some(word=>!word))fail('INVALID_SEARCH');
@@ -33,24 +40,47 @@ function search({file,name,terms,days,offset=0,csv=false,recent=false,roots,dire
     db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=700; BEGIN');
     const owners=db.prepare("SELECT DISTINCT msg_owner_id FROM tbl_message WHERE msg_kind='send' AND msg_owner_id=msg_send_id AND msg_send_name=? LIMIT 2").all(name.trim());
     if(owners.length!==1||!owners[0].msg_owner_id)fail('GWE_OWNER_UNVERIFIED');
-    const files=db.prepare('pragma table_info(tbl_message)').all().some(c=>c.name==='msg_file_list');
+    const columns=db.prepare('pragma table_info(tbl_message)').all().map(c=>c.name);
+    const files=columns.includes('msg_file_list');
+    const receipt=filtered&&!csv&&columns.includes('msg_recv_date')?'msg_recv_date,':'';
     const filenames=files&&typeof db.function==='function';
     if(filenames)db.function('file_names',{deterministic:true},raw=>parseAttachments(raw,[]).map(f=>f.name).join('\n'));
     const cols="coalesce(msg_subject,'')||char(10)||coalesce(msg_srh_content,'')"+(filenames?"||char(10)||file_names(msg_file_list)":"");
-    const condition=words.map(()=>"(instr(lower("+cols+"),lower(?))>0)").join(' AND ')||'1';
+    const conditions=[],params=[];
+    if(sender!==undefined){conditions.push('msg_send_name=? COLLATE BINARY');params.push(sender.trim());}
+    if(subject!==undefined){conditions.push('instr(lower(msg_subject),lower(?))>0');params.push(subject.trim());}
+    if(hasAttachment!==undefined||missing){
+      if(!files)fail('ATTACHMENT_METADATA_UNAVAILABLE');
+      conditions.push(missing||hasAttachment?"coalesce(msg_file_list,'')<>''":"coalesce(msg_file_list,'')=''");
+    }
+    const condition=conditions.concat(words.map(()=>"(instr(lower("+cols+"),lower(?))>0)")).join(' AND ')||'1';
     const limit=recent?16:5;
-    const rows=db.prepare('SELECT msg_kind,msg_send_date,msg_subject,msg_srh_content,'+(files?'msg_file_list':'NULL AS msg_file_list')+' FROM tbl_message '+
+    const query=db.prepare('SELECT '+receipt+'msg_send_name,msg_kind,msg_send_date,msg_subject,msg_srh_content,'+(files?'msg_file_list':'NULL AS msg_file_list')+' FROM tbl_message '+
       "WHERE msg_owner_id=? AND msg_kind IN ('recv','send') AND group_id=msg_kind "+
       "AND (?='both' OR msg_kind=?) AND msg_send_date>=? AND msg_send_date<? AND "+condition+
-      ' ORDER BY msg_send_date DESC,rowid DESC LIMIT ? OFFSET ?').all(owners[0].msg_owner_id,direction,direction,
-        days?utcKey(now-days*86400000):'',utcKey(now+1000),...words,csv?-1:limit+1,offset);
-    const dirs=roots??(csv?[]:downloadRoots());
+      ' ORDER BY msg_send_date DESC,rowid DESC');
+    const dirs=roots??(csv&&!missing?[]:downloadRoots());
+    const rows=[];
+    // Apply local file checks before pagination, only for matching messages.
+    for(const row of query.iterate(owners[0].msg_owner_id,direction,direction,
+        days?utcKey(now-days*86400000):'',utcKey(now+1000),...params,...words)){
+      if(missing){
+        row.attachments=parseAttachments(row.msg_file_list,dirs);
+        if(!row.attachments.some(a=>!a.localPath))continue;
+      }
+      if(offset>0){offset--;continue;}
+      rows.push(row);
+      if(!csv&&rows.length>limit)break;
+    }
     return {more:!csv&&rows.length>limit,items:(csv?rows:rows.slice(0,limit)).map(row=>{
+      const receivedAt=receipt&&koreanTime(row.msg_recv_date,true);
       const text=redact(row.msg_srh_content);
-      const files=parseAttachments(row.msg_file_list,dirs);
+      const files=row.attachments??parseAttachments(row.msg_file_list,dirs);
       const hits=words.map(w=>text.toLowerCase().indexOf(w.toLowerCase())).filter(i=>i>=0);
       const start=hits.length?Math.max(0,Math.min(...hits)-45):0;
-      return {date:koreanTime(row.msg_send_date),direction:row.msg_kind,subject:redact(row.msg_subject).slice(0,csv?32767:100),
+      return {date:koreanTime(row.msg_send_date),direction:row.msg_kind,subject:redact(row.msg_subject).slice(0,csv?32767:filtered?200:100),
+        ...(filtered&&!csv?{sender:redact(row.msg_send_name)}:{}),
+        ...(receivedAt?{receivedAt}:{}),
         ...(files.length?{attachments:files}:{}),
         excerpt:csv?text.slice(0,32767):(start?'…':'')+text.slice(start,start+180)+(text.length>start+180?'…':'')};
     })};
@@ -74,25 +104,40 @@ function preview(item,term){
   if(!result.text)fail(result.error||'PREVIEW_UNAVAILABLE');
   return {name:item.name,text:redact(result.text),matched:result.matched};
 }
-module.exports={search,spreadsheet,preview};
+function parseArgs(argv){
+  const args={terms:[]};
+  let selected;
+  for(let i=0;i<argv.length;i++){
+    const arg=argv[i];
+    const field=/^--(sender|subject)(?:=(.*))?$/s.exec(arg);
+    if(field){
+      const value=field[2]??argv[++i];
+      if(!value||value.startsWith('--')||args[field[1]]!==undefined)fail('INVALID_SEARCH');
+      args[field[1]]=value;
+    }else if(arg==='--missing')args.missing=true;
+    else if(arg==='--has-attachment'||arg==='--no-attachment'){
+      if(args.hasAttachment!==undefined)fail('INVALID_SEARCH');
+      args.hasAttachment=arg==='--has-attachment';
+    }else if(arg==='--recv'||arg==='--send')args.direction=arg.slice(2);
+    else if(arg.startsWith('--days='))args.days=Number(arg.slice(7));
+    else if(arg.startsWith('--offset='))args.offset=Number(arg.slice(9));
+    else if(arg==='--csv')args.csv=true;
+    else if(/^--preview=[1-5]:[1-9]\d*$/.test(arg))selected=arg.slice(10).split(':').map(Number);
+    else if(arg.startsWith('--'))fail('INVALID_SEARCH');
+    else args.terms.push(arg);
+  }
+  if(args.csv&&(selected||args.offset))fail('INVALID_SEARCH');
+  return {args,selected};
+}
+module.exports={search,spreadsheet,preview,parseArgs};
 if(require.main===module){
   try{
     const profile=JSON.parse(fs.readFileSync(path.join(__dirname,'../private/profile.json'),'utf8').replace(/^\uFEFF/,''));
     const home=process.env.GWE_TALK_HOME||path.join(process.env.SystemDrive||'C:','/UCWARE/GWE Talk');
     if(!/^[a-z]:[\\/]/i.test(home))fail('LOCAL_INSTALL_REQUIRED');
     const name=profile.schemaVersion===2?profile.person?.name:profile.schemaVersion===1?profile.profile?.name:undefined;
-    const args={file:path.join(home,'Data/message/msg_data.db'),name,terms:[]};
-    let selected;
-    for(const arg of process.argv.slice(2)){
-      if(arg==='--recv'||arg==='--send')args.direction=arg.slice(2);
-      else if(arg.startsWith('--days='))args.days=Number(arg.slice(7));
-      else if(arg.startsWith('--offset='))args.offset=Number(arg.slice(9));
-      else if(arg==='--csv')args.csv=true;
-      else if(/^--preview=[1-5]:[1-9]\d*$/.test(arg))selected=arg.slice(10).split(':').map(Number);
-      else if(arg.startsWith('--'))fail('INVALID_SEARCH');
-      else args.terms.push(arg);
-    }
-    if(args.csv&&(selected||args.offset))fail('INVALID_SEARCH');
+    const {args,selected}=parseArgs(process.argv.slice(2));
+    Object.assign(args,{file:path.join(home,'Data/message/msg_data.db'),name});
     const result=search(args);
     if(args.csv){
       const dest=path.join(__dirname,'../private/gwe-'+require('node:crypto').randomUUID()+'.csv');
