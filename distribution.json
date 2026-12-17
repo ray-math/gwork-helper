@@ -93,11 +93,11 @@
     "services/gwetalk/gwe-attachments.cjs": "60c48cbe3afdc8cdfcbd99516e097c3b7cb6edc1811a0b7e516c92b42806ca9d",
     "skills/neis-service-navigation/references/navigation.json": "c23e5321d95b63a5e89e9e8a4b1cf2b450bd2fc91d85f2ddf5924af83113c885",
     "skills/neis-service-navigation/references/common.json": "a2f4e8476f572abce78220161b3dd75801f5c74b27b5213fbae6540f2121bff3",
-    "README.md": "04d9921fbd0db836bd1ef9c46391d44489e4abedb69654c30e9bd78d2c4f2cb1",
+    "README.md": "c487beb8f47f77242579e9ef1d9e2e9fa8aeb35469c5df4d0c99a55a00da1a76",
     "specs/hanword.md": "8d72da34e7a368c11bc8c8640629c5fea67b857a3b9f14fa4220e1dae35fb5ab",
     "specs/learning.md": "d8210a5da7ad0454ac91e845ae25534e7e960ad3338bbbace817b6c9104a3ede",
     "pnpm-lock.yaml": "2d232890331a2393dca5384ad1ca266fec7bc94d3941db8bef7b80fe3e06fff0",
-    "AGENTS.md": "3a9efaa9b93b4eadc3ae14e85079701b366d5293fd91c9574a01a6e3b0fd8172",
+    "AGENTS.md": "b1355f6d112c7b359f4aadc24300fbe97341574427201d7956e3c7c572f291db",
     "USER_GUIDE.md": "52e99be9b04d701451db02e0ddab8a95c5ed3eb4b95ffe370aa82eabcdcf2158",
     "skills/neis-service-navigation/SKILL.md": "537e9aab9a6e6ff066cb40c49f3dfd44a2fd12ef73aac4f5cf4c8b1e34e255a8",
     "specs/README.md": "1877ff040a7e86b6ca32032ba20bd8050f2e513d584eb7480356df5aaa4e113d",
@@ -105,7 +105,7 @@
     "specs/official-work.md": "9d0e5599ac9036aa6462ac9848395daa9584781d3cbe65d887c95901ab398307",
     "specs/service-notes.md": "d183c6d06433b4f9e2637b05fa5b02c2b5ba9e6ca8b65a1489c4f0e95e95f72f",
     "specs/travel.md": "7852d94e511384c896259648484a1c84f283a743c42a25a06e42c990d176f438",
-    "specs/setup.md": "d7d38940c2bce9bc24ee77cf4ab6447294c429e53ed139c090085334ea1da6de",
+    "specs/setup.md": "517a05505b4efd3887d7145a839ace55f84e17c8a73ffd6f0af5e139fd5f5d07",
     "specs/recovery.md": "8adc2944fdfe4c81a57dd78a72345ebf48d8cfaec8d8eeaa4f752aea2068fbcf"
   }
 }

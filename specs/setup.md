@@ -45,3 +45,37 @@ powershell.exe -NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypa
 [한글 양식 작업](hanword.md)에는 Python 3.10 이상이 필요합니다. HWP를 HWPX로 변환할 때만 한컴 HWPX 변환기도 필요합니다. 설치 여부는 `./scripts/convert-hanword.ps1 -Check`로 확인하세요.
 
 새 설치 시 전용 Edge가 시작되기 전에 등록·서명을 확인해 에듀파인 WXSClient만 자동 허용한다. 이전 설치에서 허용을 요청하면 `./scripts/setup-neis.ps1 -WxsProtocol Auto`로 다음 시작에 적용한다. 철회는 창을 닫은 상태에서 `-WxsProtocol Forget`. 기기 접근 권한과 별개다. WXS_VIEWER_NOT_READY이면 기존 창·등록·서명을 먼저 확인한다.
+
+## GitHub 주소로 설치하기
+
+사용자가 지정한 공개 GitHub 저장소의 소유자/저장소명을 사용한다. 저장소의 scripts/maintain.ps1을 확인하고 로컬 파일로 받아 Windows PowerShell에서 다음 명령을 실행한다. 주소는 해당 저장소의 실제 값으로 대체한다.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/maintain.ps1 -Action Install -Repository owner/repo
+~~~
+
+최신 정식 Release의 gwork-helper.zip과 GitHub SHA-256을 대조한 뒤 사용자 로컬 Programs/GworkHelper에 설치한다. 이 폴더를 작업 루트로 열고 AGENTS.md를 따른다. 암호를 대신 입력하지 않는다. 설치 창의 연결 확인이 끝나야 성공이다.
+
+ZIP을 이미 풀었다면 그 폴더에서 설치해줘라고 요청하거나 gwork-helper.cmd를 실행한다. [설치 안내](setup.md)와 [사용법](../USER_GUIDE.md)을 참고한다.
+
+## 관리
+
+전용 Edge를 닫고 기존 설치 폴더에서 다음과 같이 요청하세요.
+
+> https://github.com/ray-math/gwork-helper 업데이트해줘
+
+버전 확인은 창을 닫지 않아도 됩니다. `Check`는 GitHub 최신 버전만 확인하고 설치하지 않습니다.
+
+- 개인 지침은 `local/rules.md`에 적고 개인 기능은 같은 폴더에 별도 파일로 둡니다. 필요한 업무와 호출 방법을 지침에 기록하면 Codex와 Claude가 해당 업무에만 사용합니다. 이 폴더는 업데이트·초기화·프로그램 삭제 후에도 남습니다.
+- AI는 기존 설치 위치와 버전을 확인합니다. v0.2.3 이하에서는 최신 공식 ZIP의 SHA-256을 GitHub 릴리즈와 대조하고 **기존 폴더와 분리해서** 풉니다. 새 폴더에서 `./scripts/maintain.ps1 Update -Target "기존 설치 폴더의 전체 경로"`를 실행합니다. 기존 폴더에 직접 압축을 풀면 수정 내용이 사라질 수 있습니다.
+- AGENTS.md·CLAUDE.md에 연속된 줄로 추가한 지침은 해당 부분을 제외했을 때 이전 원본과 일치하고 추가 내용이 명확하면 개인 지침으로 옮깁니다. 배포 원본이 같은 기존 CJS·Python 업무 코드는 유지합니다. 관리 도구는 제외합니다. 그 외 수정과 이름 충돌은 `local/previous-버전-식별자/`에 원본을 보관하고 새 기본 파일을 적용합니다.
+- AI는 ‘검토 필요’ 항목마다 이전 버전의 검증된 공식본과 백업, 새 공식본을 대조합니다. 백업은 실행하지 않습니다. 개인 변경만 `local/rules.md`와 `local/`의 별도 도구로 옮기고 기존 동작을 시험합니다. 이전 원본을 확인할 수 없거나 충돌이 남으면 보관 위치와 미적용 항목을 구분해 알립니다.
+
+~~~powershell
+./scripts/maintain.ps1 -Action Check
+./scripts/maintain.ps1 -Action Update
+./scripts/maintain.ps1 -Action Reset -Apply
+./scripts/maintain.ps1 -Action Remove -Apply
+~~~
+
+초기화는 이 설치의 암호 파일·인증서 연결 설정·전용 Edge 프로필·학습 기록을 삭제한다. 삭제는 배포 파일과 설치한 종속성, 해당 설치의 바로가기와 스킬 연결도 제거한다. 원본 인증서, 개인 Edge, 작성한 초안·다운로드 문서 및 공용 프로그램은 유지된다. 삭제와 초기화는 사용자가 명시한 경우에만 실행한다. -Apply를 빼면 안내만 표시한다.
