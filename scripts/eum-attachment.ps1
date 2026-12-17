@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory)][string]$Subject,[string]$Sender,[string]$ReceivedAt,[switch]$Download,[ValidateRange(0,20)][int]$Index=0)
+﻿param([Parameter(Mandatory)][string]$Subject,[string]$Sender,[string]$ReceivedAt,[switch]$Download,[switch]$AllowFocus,[ValidateRange(0,20)][int]$Index=0)
 $ErrorActionPreference='Stop'
 $stage='LOCAL_LOOKUP'
 $check=@'
@@ -11,9 +11,26 @@ db.exec('PRAGMA query_only=ON;PRAGMA trusted_schema=OFF;BEGIN');
 const owners=db.prepare("SELECT DISTINCT msg_owner_id FROM tbl_message WHERE msg_kind='send' AND msg_owner_id=msg_send_id AND msg_send_name=? LIMIT 2").all(me);
 if(owners.length!==1||!owners[0].msg_owner_id)process.exit(2);
 const roots=downloadRoots();
+const configured=roots[0];
+for(const d of ['Messenger Download','메신저 다운로드','Downloads']){
+  if(configured&&['downloads','messenger download','메신저 다운로드'].includes(path.basename(configured).toLowerCase())){
+    const candidate=path.join(path.dirname(configured),d);
+    if(!roots.includes(candidate))roots.push(candidate);
+  }
+}
 
 const [subject,sender,at,index]=process.argv.slice(2);
 const rows=db.prepare("SELECT msg_srh_content,msg_send_name,msg_file_list,msg_read_date,msg_recv_date FROM tbl_message WHERE msg_owner_id=? AND msg_kind='recv' AND group_id='recv' AND msg_subject=? AND (?='' OR msg_send_name=?) AND (?='' OR substr(msg_recv_date,1,14)=?) LIMIT 2").all(owners[0].msg_owner_id,subject,sender,sender,at,at);
+const body=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
+if(rows.length===1&&rows[0].msg_srh_content){
+  const norm=s=>String(s||'').replace(/\s+/g,'');
+  const text=norm(rows[0].msg_srh_content);
+  let hits=0;
+  if(body)for(const r of db.prepare("SELECT msg_srh_content FROM tbl_message WHERE msg_owner_id=? AND msg_kind='recv' AND group_id='recv'").iterate(owners[0].msg_owner_id)){
+    if(norm(r.msg_srh_content)===text&&++hits>1)break;
+  }
+  rows[0].unique=hits===1;
+}
 db.close();
 if(rows.length!==1)process.exit(3);
 const files=parseAttachments(rows[0].msg_file_list,roots);
@@ -24,10 +41,10 @@ files.forEach((f,i)=>{
  missing.push(i+1);
  if(!/\.(pdf|hwp|hwpx|xlsx|docx|pptx|jpe?g|png)$/i.test(f.name)||f.bytes<=0||f.bytes>52428800||roots.some(d=>fs.existsSync(path.join(d,f.name)))||files.some((g,j)=>j!==i&&g.name.toLowerCase()===f.name.toLowerCase()))blocked.push(i+1);
 });
-const body=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
+
 const compact=s=>String(s||'').replace(/\s+/g,'');
 const text=compact(rows[0].msg_srh_content),shown=compact(body);
-console.log(JSON.stringify({names:files.map(f=>f.name),root:roots[0],match:!!text&&(shown===text||shown.replace(/[\u{10000}-\u{10FFFF}]/gu,"�".repeat(6))===text),read:/^[12]\d{13}/.test(rows[0].msg_read_date||''),total:files.length,local:files.filter(f=>f.localPath).length,missing,blocked}));
+console.log(JSON.stringify({names:files.map(f=>f.name),root:roots[0],match:rows[0].unique===true&&!!text&&(shown===text||shown.replace(/[\u{10000}-\u{10FFFF}]/gu,"�".repeat(6))===text),read:/^[12]\d{13}/.test(rows[0].msg_read_date||''),total:files.length,local:files.filter(f=>f.localPath).length,missing,blocked}));
 '@
 function Check-Files([string]$body=''){
  $s=ConvertTo-Json -InputObject $body -Compress|node --no-warnings -e $check $PSScriptRoot $Subject $Sender $utc $Index
@@ -51,6 +68,7 @@ try {
  if(!$a.missing.Count){return Result VERIFIED_LOCAL}
  if(!$Download){return Result MISSING_LOCAL}
  if([string]::IsNullOrWhiteSpace($Sender)){return Result SENDER_REQUIRED}
+ if(!$ReceivedAt){return Result RECEIVED_AT_REQUIRED}
  if(!$a.read){return Result UNREAD_MESSAGE}
  if($a.blocked.Count){return Result FILE_CONFLICT_OR_UNSUPPORTED}
  $stage='OPEN_MESSAGE'
@@ -58,12 +76,14 @@ $eumGate=[Threading.Mutex]::new($false,'Local\GworkPersonal.Eum.UI')
 
  try {$hasGate=$eumGate.WaitOne(45000)} catch [Threading.AbandonedMutexException] {$hasGate=$true}
  if(!$hasGate){throw 'EUM_BUSY_NO_ACTION'}
- $focus=& "$PSScriptRoot/eum-ui.ps1" 
+ & "$PSScriptRoot/eum-ui.ps1" -LayoutOnly
+ if($AllowFocus){$focus=& "$PSScriptRoot/eum-ui.ps1"}
 if(!$Subject.Trim() -or $Subject -match '[\r\n]' -or $Subject.Length -gt 200){throw 'exact subject required'}
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $e=[Windows.Automation.AutomationElement];$ts=[Windows.Automation.TreeScope];$all=[Windows.Automation.Condition]::TrueCondition
 $processId=(Get-Process ucware_m -ErrorAction SilentlyContinue).Id
 if(!$processId){return Result EUM_NOT_RUNNING}
+if(@($processId).Count -ne 1){return Result MULTIPLE_CLIENTS}
 function Get-EumWindows {$e::RootElement.FindAll($ts::Children,[Windows.Automation.PropertyCondition]::new($e::ProcessIdProperty,[int]$processId))}
 function Get-EumNodes($w){$w.FindAll($ts::Descendants,$all)}
 
@@ -72,6 +92,9 @@ Add-Type -IgnoreWarnings -WarningAction SilentlyContinue -ReferencedAssemblies (
 using System;
 using System.Runtime.InteropServices;
 public class AttachmentView {
+[DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h,out int process);
+public static bool Busy(int pid){int active;GetWindowThreadProcessId(GetForegroundWindow(),out active);return active==0||active==pid;}
 [DllImport("user32.dll",EntryPoint="SendMessageW",CharSet=CharSet.Unicode)] public static extern IntPtr SetText(IntPtr h,int m,int n,string s);
 [DllImport("user32.dll",EntryPoint="SendMessageW",CharSet=CharSet.Unicode)] static extern IntPtr Text(IntPtr h,int m,int n,System.Text.StringBuilder b);
 public static string Value(IntPtr h){var s=new System.Text.StringBuilder(1024);Text(h,13,1024,s);return s.ToString();}
@@ -118,8 +141,10 @@ $existing=@(Get-EumWindows|Where-Object {$_.Current.ClassName -eq 'TFM_ucw_recv_
 if(Get-EumWindows|Where-Object {$_.Current.ClassName -in '#32770','TFM_ucw_msgbox.UnicodeClass'}){return Result OTHER_DIALOG_ACTIVE}
 if($existing.Count -gt 1){return Result OTHER_WINDOW_ACTIVE}
 if($existing.Count){$handle=$existing[0].Current.NativeWindowHandle}
+elseif(!$AllowFocus){return Result OPEN_MESSAGE_REQUIRED}
 else{$handle=& "$PSScriptRoot/eum-reply.ps1" -Name $Sender -Subject $Subject -ReceivedAt $ReceivedAt -OpenOnly; $openedHere=$true}
 $window=$e::FromHandle([IntPtr]$handle)
+if(!$AllowFocus -and [AttachmentView]::Busy($processId)){return Result USER_ACTIVE}
 $stage='VERIFY_MESSAGE'
 if($openedHere){Start-Sleep -Milliseconds 120}
 for($i=0;$i -lt 4;$i++){
@@ -128,7 +153,18 @@ for($i=0;$i -lt 4;$i++){
  Start-Sleep -Milliseconds 120
 }
 if(!$a.match){return Result BODY_MISMATCH}
+function Test-Quiet {
+ if($AllowFocus){return $true}
+ if([AttachmentView]::Busy($processId)){return $false}
+ $folder=@(Get-EumNodes $window|Where-Object {$_.Current.Name -match '^파일 다운로드 완료\s*후 저장 폴더 열기$'})
+ if($folder.Count -ne 1){return $false}
+ $toggle=$null
+ if($folder[0].TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)){return $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off}
+ $ini=Join-Path (Split-Path (Get-Process -Id $processId).Path) 'ucw_config.ini'
+ return ($folder[0].Current.ClassName -eq 'TOnUniCheckBox.UnicodeClass' -and (Select-String -LiteralPath $ini -Pattern '^open_after_download=0$' -Quiet))
+}
 $stage='DOWNLOAD'
+ if(!(Test-Quiet)){return Result CHECK_FOLDER_OR_FOCUS}
  $buttons=@(Get-EumNodes $window|Where-Object {$_.Current.IsEnabled -and !$_.Current.IsOffscreen -and ($_.Current.Name -in @('전부 다운로드','전체 다운로드','모든 파일 다운로드','첨부파일 전체 다운로드','전체 파일 다운로드') -or $_.Current.HelpText -ceq '클릭시 모든 파일을 다운로드 합니다')})
 
 $invoke=$null
@@ -140,6 +176,7 @@ foreach($row in @($a.missing)){
  $a=Read-Target
  if(!$a.match -or $a.blocked.Count -or ($a.names -join "|") -cne $originalNames){return Result TARGET_CHANGED}
  if($row -notin $a.missing){continue}
+ if(!(Test-Quiet)){return Result CHECK_FOLDER_OR_FOCUS}
  if($allFiles -and $a.missing.Count -eq $a.total){
   $invoke.Invoke()
  }else{
@@ -153,6 +190,7 @@ foreach($row in @($a.missing)){
   $ref=[EumLayout]::Metrics($anchor[0].Current.NativeWindowHandle)
   if($m[2] -ne $ref[2]){return Result EUM_VIEW_CHANGED}
   $scale=[EumLayout]::Scale($ref[0],$ref[1],$m[2],24,22)
+  if(!$AllowFocus -and $scale -ne 1){return Result UNSUPPORTED_FILE_LAYOUT}
   # Use the native Save link and verify each write before proceeding.
   $pos=[EumLayout]::Position($m[0],$m[1],$scale,$row,($scale -ne 1))
   if(([EumLayout]::Metrics($h) -join ',') -ne ($m -join ',')){return Result EUM_VIEW_CHANGED}
@@ -163,12 +201,12 @@ foreach($row in @($a.missing)){
  $dialogHandled=$false
  for($i=0;$i -lt 35;$i++){
   Start-Sleep -Milliseconds $(if($i -lt 4){140}else{450})
-  if(!$dialogHandled -and !$allFiles -and (Get-EumWindows|Where-Object {$_.Current.ClassName -eq '#32770'})){Complete-SaveDialog $row; $dialogHandled=$true; if($env:GWORK_EUM_DIAGNOSTIC -eq '1'){Write-Verbose -Verbose "save dialog handled"}}
+  if(!$dialogHandled -and !$allFiles -and (Get-EumWindows|Where-Object {$_.Current.ClassName -eq '#32770'})){if(!$AllowFocus){return Result SAVE_DIALOG_ACTIVE};Complete-SaveDialog $row; $dialogHandled=$true; if($env:GWORK_EUM_DIAGNOSTIC -eq '1'){Write-Verbose -Verbose "save dialog handled"}}
   $a=Check-Files
   if(!$a.missing.Count -and ($a.names -join '|') -ceq $originalNames){return Result DOWNLOADED_VERIFIED}
   if(!$allFiles -and $row -notin $a.missing){break}
  }
- if($row -in $a.missing -or $allFiles){return Result DOWNLOAD_UNVERIFIED}
+ if($allFiles){return Result DOWNLOAD_UNVERIFIED}
 }
 Result DOWNLOAD_UNVERIFIED
 } catch {
