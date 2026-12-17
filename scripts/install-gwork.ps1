@@ -10,7 +10,8 @@ try {
     $edge = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA) |
         Where-Object { $_ -and [IO.File]::Exists((Join-Path $_ 'Microsoft\Edge\Application\msedge.exe')) }
     if (!$edge) { throw 'Microsoft Edge를 찾지 못했습니다. Windows에 Edge를 설치한 뒤 다시 실행하세요.' }
-    if (!$PrepareOnly) {
+    $showProgress = !$PrepareOnly -and !(Test-Path -LiteralPath (Join-Path $root 'private\profile.json'))
+    if ($showProgress) {
         Add-Type -AssemblyName PresentationFramework
         $window = [Windows.Markup.XamlReader]::Parse(@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Gwork 설치" Width="462" Height="195" WindowStartupLocation="CenterScreen" ResizeMode="NoResize" Background="#F5FAFC" FontFamily="Malgun Gothic">
@@ -30,7 +31,7 @@ try {
         $null=$worker.AddScript('param($file,$dir) Set-Location -LiteralPath $dir; & $file').AddArgument($runtime).AddArgument($root)
         $job=$worker.BeginInvoke()
         while (!$job.IsCompleted) {
-            if (!$PrepareOnly) {
+            if ($showProgress) {
                 $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::Background)
                 if (!$window.IsVisible) { $worker.Stop(); exit 2 }
             }
@@ -40,7 +41,7 @@ try {
         # setup-runtime throws on failure. A recovered native probe may have written stderr.
     } finally {
         $worker.Dispose()
-        if (!$PrepareOnly) { $window.Close() }
+        if ($showProgress) { $window.Close() }
     }
     if ($PrepareOnly) {
         & $runtime -Check
@@ -50,7 +51,16 @@ try {
         }
         return
     }
-    & (Join-Path $PSScriptRoot 'setup-neis.ps1') -Wizard
+    $mutex=[Threading.Mutex]::new($false,'Local\GworkEnrollmentWizard')
+    $locked=$false
+    try {
+        try { $locked=$mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked=$true }
+        if (!$locked) { Write-Output 'SETUP_IN_PROGRESS'; exit 4 }
+        & (Join-Path $PSScriptRoot 'setup-neis.ps1') -Wizard
+    } finally {
+        if ($locked) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
     exit $LASTEXITCODE
 } catch {
     if ($PrepareOnly) { throw }

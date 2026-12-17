@@ -21,7 +21,7 @@ if ($args.Count -eq 3 -and $args[0] -ceq 'lookup' -and $args[2] -ceq '--connect'
                 & powershell.exe -NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'install-gwork.ps1') | Out-Null
                 $result=$LASTEXITCODE
                 if ($result -ne 0 -or !(Test-GworkEnrollment)) {
-                    $code=switch ($result) { 2 {'SETUP_CANCELLED'} 3 {'SETUP_LOGIN_UNCONFIRMED'} default {'SETUP_REQUIRED'} }
+                    $code=switch ($result) { 2 {'SETUP_CANCELLED'} 3 {'SETUP_LOGIN_UNCONFIRMED'} 4 {'SETUP_IN_PROGRESS'} default {'SETUP_REQUIRED'} }
                     @{ok=$false;code=$code} | ConvertTo-Json -Compress
                     exit 1
                 }

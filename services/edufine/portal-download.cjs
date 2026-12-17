@@ -1,7 +1,8 @@
 'use strict';
 const fs=require('node:fs/promises');
 const path=require('node:path');
-const {randomUUID}=require('node:crypto');
+const {createReadStream}=require('node:fs');
+const {randomUUID,createHash}=require('node:crypto');
 const {inflateRawSync,crc32}=require('node:zlib');
 const maxBytes=50*1024*1024;
 function fail(safeCode){throw Object.assign(new Error(safeCode),{safeCode});}
@@ -99,36 +100,47 @@ async function saveDocument(page,target,{outputDir,origin,click,expectedName,bef
     if(/^(con|aux|prn|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *\./i.test(name))fail('DOCUMENT_NAME_INVALID');
     if(expectedName!==undefined&&name!==expectedName.normalize('NFC'))fail('ATTACHMENT_NAME_MISMATCH');
     const stream=await download.createReadStream();
-    const chunks=[];
-    let bytes=0;
-    for await(const chunk of stream){
-      bytes+=chunk.length;
-      if(bytes>maxBytes)fail('DOCUMENT_TOO_LARGE');
-      chunks.push(chunk);
-    }
-    const data=Buffer.concat(chunks,bytes);
-    if(!matches(data,ext))fail('DOCUMENT_FORMAT_INVALID');
-    if(body||expectedName){
-      await beforeSave();
-      const file=path.join(outputDir,name);
+    const temp=path.join(outputDir,'.'+randomUUID()+'.part');
+    const verifyDirectory=async()=>{
       const dir=await fs.lstat(outputDir);
       if(dir.isSymbolicLink()||dir.ino!==directory.ino||dir.dev!==directory.dev)fail('ACTION_OUTPUT_REQUIRED');
-      let created=true;
-      try{await fs.writeFile(file,data,{flag:'wx',mode:0o600});}
-      catch(e){if(e.code!=='EEXIST')throw e;created=false;}
-      const stat=await fs.lstat(file);
-      if(!stat.isFile()||stat.size!==bytes||!(await fs.readFile(file)).equals(data))fail(body?'DOCUMENT_CONFLICT':'ATTACHMENT_CONFLICT');
-      return {file,bytes,verified:true,created};
-    }
-    const file=path.join(outputDir,'doc-'+stem+'-'+randomUUID().slice(0,8)+ext);
-    const handle=await fs.open(file,'wx',0o600);
+    };
+    await verifyDirectory();
+    const handle=await fs.open(temp,'wx',0o600);
     try{
-      try{await handle.writeFile(data);}finally{await handle.close();}
-    }catch(error){
-      await fs.unlink(file).catch(()=>{});
-      throw error;
-    }
-    return {file,bytes};
+      let bytes=0;
+      const hash=createHash('sha256');
+      try{
+        for await(const chunk of stream){
+          bytes+=chunk.length;
+          if(bytes>maxBytes)fail('DOCUMENT_TOO_LARGE');
+          hash.update(chunk);
+          await handle.writeFile(chunk);
+        }
+      }finally{await handle.close();}
+      // A single bounded read for the ZIP directory and existing format checks.
+      const digest=hash.digest('hex');
+      {
+        const data=await fs.readFile(temp);
+        if(data.length!==bytes||createHash('sha256').update(data).digest('hex')!==digest||!matches(data,ext))
+          fail('DOCUMENT_FORMAT_INVALID');
+      }
+      const named=body||expectedName;
+      if(named)await beforeSave();
+      await verifyDirectory();
+      const file=path.join(outputDir,named?name:'doc-'+stem+'-'+randomUUID().slice(0,8)+ext);
+      let created=true;
+      try{await fs.copyFile(temp,file,fs.constants.COPYFILE_EXCL);}
+      catch(e){if(!named||e.code!=='EEXIST')throw e;created=false;}
+      if(!named)return {file,bytes};
+      const stat=await fs.lstat(file);
+      const conflict=body?'DOCUMENT_CONFLICT':'ATTACHMENT_CONFLICT';
+      if(!stat.isFile()||stat.size!==bytes)fail(conflict);
+      const saved=createHash('sha256');
+      for await(const chunk of createReadStream(file))saved.update(chunk);
+      if(saved.digest('hex')!==digest)fail(conflict);
+      return {file,bytes,verified:true,created};
+    }finally{await fs.unlink(temp);}
   }finally{
     // Remove Playwright's temporary copy, even if the type check rejected it.
     await download.delete().catch(()=>{});

@@ -88,9 +88,35 @@ async function host(ready,command){
     stop=await listen(endpoint(lease.owner.id),controller(session,control,{root:ROOT,runId,outputDir}));
     if((main||session.portal).isClosed()||!browser.isConnected())fail('SESSION_CLOSED');
     const shell=path.join(__dirname,'gwork-shell.ps1');
-    if(fs.existsSync(shell))require('node:child_process').execFile('powershell.exe',
-      ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',shell,'-OwnerId',String(process.pid)],
-      {windowsHide:true,timeout:15000},error=>{if(error)console.warn('GWORK_ICON_UNAVAILABLE');});
+    if(fs.existsSync(shell)){
+      const {context}=session,windows=new Set();
+      let timer;
+      const schedule=()=>{
+        clearTimeout(timer);
+        timer=setTimeout(()=>{
+          if(!browser.isConnected())return;
+          require('node:child_process').execFile('powershell.exe',
+            ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',shell,'-OwnerId',String(process.pid)],
+            {windowsHide:true,timeout:15000},error=>{if(error)console.warn('GWORK_ICON_UNAVAILABLE');});
+        },350);
+      };
+      // Background tabs share a window. Only rescan for a new native window.
+      const observe=async page=>{
+        let cdp;
+        try{
+          cdp=await context.newCDPSession(page);
+          const {windowId}=await cdp.send('Browser.getWindowForTarget');
+          if(windows.has(windowId))return;
+          windows.add(windowId);
+          schedule();
+        }catch{if(!page.isClosed())schedule();}
+        finally{await cdp?.detach().catch(()=>{});}
+      };
+      context.on('page',observe);
+      context.pages().forEach(observe);
+      schedule();
+      closed.then(()=>{context.off('page',observe);clearTimeout(timer);});
+    }
     ready({ok:true,connected:true,state:await control.state()});
     await closed;
     return {ok:true,connected:false};
@@ -289,8 +315,9 @@ async function cli(args,ready){
     if(!file)fail('NO_SHARED_SESSION');
     const topic=menuName(flag);
     if(command==='prepare')return lookup([topic],data=>send(file,'tab',data),ROOT,{prepare:true,date});
-    return require('./multi-lookup.cjs').multiLookup([topic,...args.slice(2)],{
+    const group=await require('./multi-lookup.cjs').multiLookup([topic,...args.slice(2)],{
       call:(service,data)=>send(file,service,data),taskInput,lookup,root:ROOT});
+    return require('./batch-lookup.cjs').continueLookup(group,t=>lookup([t],d=>send(file,'tab',d)));
   }
   const primary=command==='main-act';
   if(primary)command='act';
@@ -310,7 +337,9 @@ async function cli(args,ready){
   if(command==='batch'){
     const file=await waitForSession();
     if(!file)fail('NO_SHARED_SESSION');
-    return require('./batch-lookup.cjs').batchLookup(args.slice(1).map(menuName),data=>send(file,'tab',data),{taskInput,lookup,root:ROOT});
+    const {batchLookup,continueLookup}=require('./batch-lookup.cjs');
+    const call=data=>send(file,'tab',data);
+    return continueLookup(await batchLookup(args.slice(1).map(menuName),call,{taskInput,lookup,root:ROOT}),t=>lookup([t],call));
   }
   if(command==='lookup'&&['--edufine','--portal'].includes(flag)){
     if(args.length<3||args.length>4)fail('LOOKUP_FIELDS_REQUIRED');
@@ -387,7 +416,15 @@ function guide(r,command,args=[]){
   if(!r||Array.isArray(r)||r.ok&&!r.needsInspection||r.next)return r;
   const suggest=(next,hint)=>({...r,next,hint:r.hint||hint});
   const codes=[r.code,r.neis?.code,r.portal?.code,r.edufine?.code,...(Array.isArray(r.results)?r.results.map(x=>x?.code):[])];
-  if(r.state==='paused'||codes.includes('MANUAL_CONTROL'))return suggest('handoff','직접 조작 중인 탭은 재위임 후 task-resume으로 확인한다.');
+  if(['batch','multi'].includes(command)){
+    const active=(r.results??[r.neis]).find(x=>x?.id&&x.needsInspection);
+    if(active)return suggest('inspect','열린 나이스 탭에서 act --input=-의 inspect로 메뉴·조건·표를 확인한다. 직접 조작 중인 다른 탭은 그대로 둔다.');
+    if(codes.includes('MANUAL_CONTROL')&&codes.some(c=>c&&c!=='MANUAL_CONTROL'))
+      return suggest('lookup','직접 조작 탭은 건드리지 않고 나머지 실패 항목만 개별 조회한다.');
+  }
+  if(r.state==='paused'||codes.includes('MANUAL_CONTROL'))return suggest('handoff','직접 조작 탭만 양보한다. 재위임 후 해당 서비스의 제어 상태를 확인한다.');
+  if(r.code==='SESSION_BUSY')return suggest('wait','같은 탭에서 다른 작업이 진행 중이다. 인계를 요청하지 않고 해당 작업 종료 후 상태를 확인한다.');
+  if(r.code==='ACTION_REFRESH_UNVERIFIED')return suggest('inspect','조회 전송 후 갱신 미확인. 재클릭 전에 같은 탭에서 조건·표와 결과 건수를 대조한다. 머리글만으로 0건을 단정하지 않는다.');
   if(r.code==='HOST_PERMISSION_REQUIRED')return suggest('host','전송 전이면 호스트에서 같은 명령을 한 번만 실행한다.');
   if(r.code==='NO_SHARED_SESSION'){
     if(command==='connect'||args.includes('--connect'))return suggest('status','로그인을 반복하지 말고 status로 연결 상태를 확인한다.');
@@ -421,7 +458,7 @@ cli(process.argv.slice(2)).catch(e=>({
     const hint={
       ACTION_SCOPE_INVALID:'inspect details:true → within:{role:"tabpanel",name:"선택됨, 메뉴명"}, contains:[항목명]',
       ACTION_INVALID:'inspect contains: 1~8개. 선택 목록은 {op:"options",name:"현재 전체 항목명"}',
-      ACTION_TARGET_INVALID:'role과 전체 name 확인. 콤보박스는 options로 조회 후 select로 정확한 값 지정',
+      ACTION_TARGET_INVALID:'role과 전체 name 확인. radio는 modify:true와 check value:true, 콤보박스는 options 후 select',
       SETUP_REQUIRED:'setup-neis.ps1 -Check로 누락 항목 확인. 최초 단일 조회는 lookup 업무명 --connect',
       CERT_SELECTION_REQUIRED:'등록한 서명 인증서의 표시명과 만료일이 일치하는 한 건이 필요합니다. 암호를 입력하지 않았습니다.'
     }[result.code];

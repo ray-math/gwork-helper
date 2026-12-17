@@ -136,7 +136,7 @@ function profilePath(owner,identity=root){
   const dir=path.join(base,'gwork-helper','private','edge-'+hash);
   if(!fs.existsSync(dir))fs.mkdirSync(dir);
   if(!fs.lstatSync(dir).isDirectory()||fs.lstatSync(dir).isSymbolicLink())fail('EDGE_PROFILE_PATH_INVALID');
-  return dir;
+  return {dir,wxsAuto:opt.wxsAuto===true};
 }
 
 // Address the new target by a unique blank URL, never by "next tab" alone.
@@ -188,7 +188,10 @@ async function openMainDisplaySession({portalOnly=false}={}){
     const profile=JSON.parse(fs.readFileSync(root+'/private/profile.json','utf8').replace(/^\uFEFF/,''));
     owner=profile.schemaVersion===2?profile.person?.name:profile.schemaVersion===1?profile.profile?.name:undefined;
     if(typeof owner!=='string'||!owner.trim())fail('LOGIN_PROFILE_NAME_REQUIRED');
-    profileDir=profilePath(owner);
+    const dedicated=profilePath(owner);
+    profileDir=dedicated?.dir;
+    await autoWxs(dedicated);
+    mark('launch');
     const options={channel:'msedge',headless:false,chromiumSandbox:true,timeout:15000,args:['--start-minimized']};
     launchInProgress=true;
     try{
@@ -209,6 +212,7 @@ async function openMainDisplaySession({portalOnly=false}={}){
     }
     portal=await createMinimizedPage(browser,context,!!profileDir);
     await setWindowState(context,portal,'minimized');
+    if(profileDir)await require('./portal-actions.cjs').quietDownloads({context,portal});
     mark('portal');
     await portal.goto(PORTAL+'/bpm_lgn_lg00_001.do',{waitUntil:'domcontentloaded',timeout:15000});
     let portalUrl=new URL(portal.url());
@@ -301,9 +305,29 @@ async function openMainDisplaySession({portalOnly=false}={}){
 
 module.exports={openMainDisplaySession,grantKlefLoopback,createMinimizedPage,backgroundPage,enterNeis,certificateRow,startupErrorCode};
 
+// Only the setup command verifies the registered handler and checks for a running Edge.
+async function autoWxs(profile,execFile=require('node:child_process').execFile){
+  if(!profile?.dir||profile.wxsAuto!==true)return;
+  try{
+    const file=path.join(profile.dir,'Default','Preferences');
+    if(fs.existsSync(file)){
+      if(fs.realpathSync(file)!==file||!fs.lstatSync(file).isFile()||fs.lstatSync(file).nlink!==1)return;
+      const data=JSON.parse(fs.readFileSync(file,'utf8'));
+      if(data.protocol_handler?.allowed_origin_protocol_pairs?.[wxsSite]?.wxsclient===true)return;
+    }
+    await new Promise(resolve=>execFile('powershell.exe',
+      ['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',
+       path.join(__dirname,'setup-neis.ps1'),'-WxsProtocol','Remember'],
+      {cwd:__dirname,windowsHide:true,timeout:22000,env:{...process.env,NEIS_NODE_EXE:process.execPath}},()=>resolve()));
+  }catch{
+    // Missing or unverifiable clients retain Edge's normal prompt. Login can still proceed.
+  }
+}
+module.exports.autoWxs=autoWxs;
+const wxsSite='https://klef.gwe.go.kr';
 // Change one origin/scheme pair only while our dedicated profile is offline.
 function wxsPreference(data,remember){
-  const site='https://klef.gwe.go.kr';
+  const site=wxsSite;
   if(remember){
     const pairs=(data.protocol_handler??={}).allowed_origin_protocol_pairs??={};
     (pairs[site]??={}).wxsclient=true;
@@ -317,7 +341,7 @@ async function setupWxsProfile(){
   const profile=JSON.parse(fs.readFileSync(path.join(root,'private/profile.json'),'utf8').replace(/^\uFEFF/,''));
   const owner=profile.person?.name??profile.profile?.name;
   if(!owner)fail('DEDICATED_SETUP_REQUIRED');
-  const dir=profilePath(owner);
+  const dir=profilePath(owner)?.dir;
   if(!dir)fail('DEDICATED_SETUP_REQUIRED');
   if(!process.argv[3])console.log(dir);
   else{

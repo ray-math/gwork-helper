@@ -1,5 +1,5 @@
 """Build a local draft from a trusted blank WXS form. No portal operations."""
-import argparse, io, json, datetime
+import argparse, io, json, datetime, hashlib, re
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
@@ -19,6 +19,44 @@ def require(condition, reason):
 def one(items):
     a,=items
     return a
+
+
+def prepare_files(data, source):
+    require(isinstance(source, list), 'FILE_LIST_REQUIRED')
+    files, labels, seen = [], [], set()
+    for item in source:
+        item = {'path': item} if isinstance(item, str) else item
+        path = Path(item['path'])
+        require(path.is_absolute() and not str(path).startswith(('\\\\','//')) and
+                path.is_file() and not path.is_symlink() and path.resolve()==path, 'LOCAL_ATTACHMENT_REQUIRED')
+        require(path.suffix.lower() in {'.hwp','.hwpx','.pdf','.xlsx','.docx','.pptx','.zip','.odt'}, 'UNSUPPORTED_ATTACHMENT')
+        require(path.name.casefold() not in seen, 'DUPLICATE_ATTACHMENT')
+        seen.add(path.name.casefold())
+        with path.open('rb') as f:
+            digestor = hashlib.sha256()
+            for chunk in iter(lambda: f.read(1024*1024), b''):
+                digestor.update(chunk)
+            digest = digestor.hexdigest().upper()
+        size = path.stat().st_size
+        require(size and item.get('length', size)==size and item.get('sha256', digest)==digest,
+                'ATTACHMENT_CHANGED')
+        name = item.get('name', re.sub(r'^\[?붙임\s*\d+\]?[._)\s-]+','',path.stem))
+        quantity = item.get('quantity','1부')
+        require(isinstance(name,str) and name.strip()==name and name and not re.search(r'[\x00-\x1f]',name)
+                and isinstance(quantity,str) and re.fullmatch(r'(?:각 )?[1-9]\d* *[가-힣]+',quantity),
+                'INVALID_ANNEX')
+        labels.append(dict(name=name,quantity=quantity))
+        files.append(dict(path=str(path),length=size,sha256=digest))
+    data['attachments'] = labels
+    return files
+
+
+def annex(data):
+    items=data.get('attachments') or []
+    return [('붙임' if i==1 else '') + ('\t'+str(i)+'. ' if len(items)>1 else '  ')+
+            item['name']+' '+item['quantity']+'.' for i,item in enumerate(items,1)]
+
+
 def make(raw, data):
     with ZipFile(io.BytesIO(raw)) as f:
         require(set(f.namelist()) == {'content.xml','styles.xml','settings.xml','meta.xml','META-INF/manifest.xml','mimetype'}, 'STANDARD_TEMPLATE_REQUIRED')
@@ -51,19 +89,33 @@ def make(raw, data):
     d=datetime.date.fromisoformat(ref['date'])
     require(ref['agency'] and ref['number'] and isinstance(data['body'],list) and data['body']
             and all(isinstance(v,str) and v.strip() and '\n' not in v for v in data['body'])
-            and not data.get('attachments'), 'PARAGRAPHS_ONLY')
+            and not any(re.match(r'^\s*붙임(?:\s{2,}|\s*\d+\.|\s*:)',v) for v in data['body']), 'PARAGRAPHS_ONLY')
     lines=[f"1. 관련: {ref['agency']}-{ref['number']}({d.year}. {d.month}. {d.day}.)",*data['body']]
     require(not lines[-1].rstrip().endswith('끝.'),'END_ADDED_AUTOMATICALLY')
+    first_annex=len(lines)
+    lines.extend(annex(data))
     paras=[]
     for i,line in enumerate(lines):
         name='OfficialBasic'+str(i)
         style=add(styles,'style:style',{'style:name':name,'style:family':'paragraph'})
         indent='1.65cm' if not i else '0.65cm'
-        add(style,'style:paragraph-properties',{'fo:line-height':'123%','fo:margin-left':indent,'fo:text-indent':'-'+indent})
+        appendix=i>=first_annex
+        if appendix:
+            indent='1.27cm' if '\t' not in line else f'{1.69+0.212*len(str(i-first_annex+1)):.3f}cm'
+        props=add(style,'style:paragraph-properties',{'fo:line-height':'123%','fo:margin-left':indent,'fo:text-indent':'-'+indent})
+        if appendix and '\t' in line:
+            stops=add(props,'style:tab-stops',{})
+            add(stops,'style:tab-stop',{'style:position':'1.27cm','style:type':'left'})
         add(style,'style:text-properties',{'style:font-name':'GulimChe','style:font-name-asian':'GulimChe','fo:font-size':'12pt','style:font-size-asian':'12pt'})
         p=t.createElement('text:p')
         p.setAttribute('text:style-name',name)
         span=add(p,'text:span',{})
+        if appendix:
+            prefix,sep,rest=line.partition('\t' if '\t' in line else '  ')
+            if prefix:span.appendChild(t.createTextNode(prefix))
+            if sep=='\t':add(span,'text:tab',{})
+            else:add(span,'text:s',{'text:c':'2'})
+            line=rest
         span.appendChild(t.createTextNode(line))
         paras.append(p)
     add(span,'text:s',{'text:c':'2'})
@@ -84,22 +136,45 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ('template', 'data', 'output'):
         parser.add_argument('--'+name, required=True, type=Path)
+    parser.add_argument('--files', type=Path)
     args = parser.parse_args()
     out = args.output.resolve()
     require(out.suffix.lower()=='.odt' and not out.exists() and
             'handytmp' not in str(out).lower(), 'NEW_LOCAL_ODT_REQUIRED')
     data = json.loads(args.data.read_text(encoding='utf-8-sig'))
+    require(args.files or not data.get('attachments'), 'FILE_LIST_REQUIRED')
+    files=prepare_files(data,json.loads(args.files.read_text(encoding='utf-8-sig'))) if args.files else []
     raw = args.template.read_bytes()
     result=make(raw,data)
     with ZipFile(io.BytesIO(result)) as archive:
         doc=xml(archive.read('content.xml'))
         fields=doc.getElementsByTagName('text:span')
-        values=[''.join(n.data for n in field.childNodes if n.nodeType==n.TEXT_NODE) for field in fields]
+        def visible(n):
+            if n.nodeType==n.TEXT_NODE:return n.data
+            if n.nodeName=='text:s':return ' '*int(n.getAttribute('text:c') or 1)
+            if n.nodeName=='text:tab':return '\t'
+            return ''.join(visible(child) for child in n.childNodes)
+        values=[visible(field) for field in fields]
+        body_values=[visible(field) for field in fields if not field.parentNode.getElementsByTagName('text:bookmark')]
+        expected=data['body']+annex(data)
+        expected[-1]+='  끝.'
         require(data['title'] in values and data['recipient'] in values and
-                values[-len(data['body']):]==[*data['body'][:-1],data['body'][-1]+'끝.'], 'VERIFY_FAILED')
-    info={'localFieldsVerified':True}
-    with out.open('xb') as f:
-        f.write(result)
+                len(body_values)==len(expected)+1 and body_values[1:]==expected, 'VERIFY_FAILED')
+    targets={out:result}
+    if args.files:
+        for name,content in [('draft.json',data),('files.json',files)]:
+            targets[out.with_name(name)]=json.dumps(content,ensure_ascii=False,indent=2).encode('utf8')
+    created=[]
+    try:
+        for path,payload in targets.items():
+            with path.open('xb') as f:
+                created.append(path)
+                f.write(payload)
+            require(path.read_bytes()==payload, 'VERIFY_FAILED')
+    except Exception:
+        for path in created:path.unlink(missing_ok=True)
+        raise
+    info={'localFieldsVerified':True,'attachmentCount':len(files)}
     print(json.dumps(dict(info, serverVerified=False, autoSend=None)))
 
 

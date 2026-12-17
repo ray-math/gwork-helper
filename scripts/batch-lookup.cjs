@@ -43,4 +43,26 @@ async function slotLookup(topic,suffix,call,{taskInput,lookup,root},routes=new S
     if(owned)await call({id,action:'finish',verified:false}).catch(()=>{});
   }
 }
-module.exports={batchLookup,slotLookup};
+// A chat has one interactive tab. Only an unlearned slot is guaranteed
+// not to have dispatched anything. Preserve every other result.
+async function continueLookup(group,single){
+  const entries=group.results??[group.neis];
+  const item=entries.find(x=>x?.code==='LOOKUP_NOT_LEARNED');
+  if(!item)return group;
+  let result;
+  try{result=await single(item.topic);}
+  catch(e){result={ok:false,code:e.safeCode||'LOOKUP_UNAVAILABLE'};}
+  if(result.state==='paused'||result.code==='MANUAL_CONTROL'){
+    item.code='MANUAL_CONTROL';
+  }else if(result.needsInspection&&result.id){
+    Object.assign(item,{code:'NEEDS_INSPECTION',needsInspection:true,id:result.id,
+      ...(result.route?.length?{route:result.route}:{}),...(result.opened?{opened:true}:{}),
+      ...(result.controls?{controls:result.controls}:{})});
+  }else if(result.ok&&!result.needsInspection&&result.values?.length){
+    delete item.code;
+    Object.assign(item,{names:result.names,values:result.values});
+  }else item.code=result.code||'NEEDS_INSPECTION';
+  group.ok=!entries.some(x=>x?.code)&&!group.portal?.code&&!group.edufine?.code;
+  return group;
+}
+module.exports={batchLookup,slotLookup,continueLookup};

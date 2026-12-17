@@ -57,6 +57,10 @@ function normalizeInput(input){
       if(step.role==='combobox'&&step.op==='click')return {...step,op:'options'};
       if(step.op==='options'&&step.role===undefined)return {...step,role:'combobox'};
       if(input.modify!==true)return step;
+      if(step.op==='click'&&step.role==='radio'&&!Object.hasOwn(step,'value')){
+        if(label(step.name))guardLabel(step.name,'click','radio',true);
+        return {...step,op:'check',value:true};
+      }
       if(step.op==='fill'&&Object.hasOwn(step,'digits')&&!Object.hasOwn(step,'value')){
         const {digits,...rest}=step;
         step={...rest,op:'digits',value:digits};
@@ -245,21 +249,33 @@ async function savePdf(page,target,outputDir){
 // Keep content and node identities in the page. An identical redraw still
 // replaces cells or text nodes; changes to focus/selection alone do not count.
 function watchRows(table,button){
-  let previous,changedAt,sawBusy=false;
-  const snapshot=grid=>[...grid.querySelectorAll('td,[role=cell],[role=gridcell]')]
+  let previous,changedAt,completed=false,emptyNotice,initialNotice;
+  const cells='td,[role=cell],[role=gridcell]';
+  const snapshot=grid=>[...grid.querySelectorAll(cells)]
     .filter(el=>!el.closest('thead,[aria-hidden=true]')).flatMap(el=>[el,el.firstChild,el.textContent]);
-  // A fast repaint can finish between two Playwright polls. Observe only
-  // this grid's own busy cycle, never a spinner elsewhere on the page.
+  const visible=el=>el.getClientRects().length&&getComputedStyle(el).visibility==='visible'&&!el.closest('[aria-hidden=true]');
+  const notice=grid=>[...grid.querySelectorAll('[role=status],[aria-live],.cl-nodata')]
+    .find(el=>visible(el)&&/^(?:조회된?|검색된?)?(?:데이터|자료|결과|내역)(?:이|가)?없습니다[.]?$/.test(el.innerText.replace(/\s/g,'')));
+  // Catch redraws and busy cycles that finish between two Playwright polls.
+  // A page overlay can delay a read, but cannot certify this grid's refresh.
   const observer=new MutationObserver(records=>{
-    if(records.some(r=>r.target.parentElement?.closest('td,[role=cell],[role=gridcell]')||
-      r.target.matches?.('td,[role=cell],[role=gridcell]')||
-      (r.attributeName==='aria-busy'&&r.target===table&&r.oldValue==='true')))
+    for(const r of records){
+      if(r.type==='attributes'){
+        if(r.attributeName==='aria-busy'&&r.oldValue==='true'&&
+          (r.target===table||r.target.matches('tbody,[role=rowgroup]'))&&r.target.getAttribute('aria-busy')!=='true')
+          completed=true;
+        else if(r.attributeName!=='aria-rowcount'||r.target!==table||r.oldValue==='0'||table.getAttribute('aria-rowcount')!=='0')continue;
+      }else if(!(r.target.nodeType===1?r.target:r.target.parentElement)?.closest(cells)&&
+        ![...r.addedNodes,...r.removedNodes].some(n=>n.matches?.(cells)||n.querySelector?.(cells)))continue;
       changedAt=performance.now();
+    }
   });
   function start(e){
     if(e.isTrusted&&e.composedPath().includes(button)){
       previous=snapshot(table);
-      observer.observe(table,{attributeFilter:['aria-busy'],attributeOldValue:true});
+      initialNotice=emptyNotice=notice(table);
+      observer.observe(table,{subtree:true,childList:true,characterData:true,
+        attributeFilter:['aria-busy','aria-rowcount'],attributeOldValue:true});
       window.removeEventListener('click',start,true);
     }
   }
@@ -273,9 +289,14 @@ function watchRows(table,button){
         [...document.querySelectorAll('.cl-loadmask.cl-overlay')].some(el=>el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden');
       if(previous.length!==current.length||current.some((item,i)=>item!==previous[i]))changedAt=performance.now();
       previous=current;
-      if(busy)sawBusy=true;
+      const empty=current.length?undefined:notice(grid);
+      if(empty&&empty!==emptyNotice)changedAt=performance.now();
+      emptyNotice=empty;
       if(busy&&changedAt!==undefined)changedAt=performance.now();
-      if(!current.length&&!sawBusy&&grid.getAttribute('aria-rowcount')!=='0')return false;
+      if(!current.length){
+        const count=grid.getAttribute('aria-rowcount');
+        if((count!==null&&count!=='0'&&count!=='1')||(!completed&&(!empty||empty===initialNotice)&&count!=='0'))return false;
+      }
       return !busy&&changedAt!==undefined&&performance.now()-changedAt>=100;
     }
   };

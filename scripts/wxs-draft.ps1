@@ -1,5 +1,5 @@
 ﻿using namespace System.Windows.Automation
-param([int]$EditorId,[string]$Title='표준서식(결재4인,협조4인)',[switch]$Details,[ValidateSet('Inspect','Verify','Benchmark','Import','Save','Dialogs','Choose','SkipRestore','CancelClose','Success','Confirm','Expand','Directory','AddOffice','ApplyOffice','Seal','SaveTest','ConfirmTest','AutoTest','AutoReset','AutoNotice','Recipient','Rewrite','Info','SetTitle')][string]$Action='Inspect',[string]$Path,[string]$SourceTitle,[string]$Recipient,[string]$Node,[string]$ExpectedTitle)
+param([int]$EditorId,[string]$Title='표준서식(결재4인,협조4인)',[switch]$Details,[ValidateSet('Inspect','Verify','Benchmark','Import','Save','Dialogs','Choose','SkipRestore','CancelClose','Success','Confirm','Expand','Directory','AddOffice','ApplyOffice','Seal','SaveTest','ConfirmTest','AutoTest','AutoReset','AutoNotice','Recipient','Rewrite','Info','SetTitle','FileControls','Attach','ChooseFiles','VerifyFiles')][string]$Action='Inspect',[string]$Path,[string]$SourceTitle,[string]$Recipient,[string]$Node,[string]$ExpectedTitle)
 $ErrorActionPreference='Stop'
 # MSHTML dispatch requires Windows PowerShell. Forward only bound values as data.
 if ($PSVersionTable.PSEdition -eq 'Core') {
@@ -40,10 +40,36 @@ function Test-ExternalCopy($page){
     $page.getElementById('recpList').innerText.Trim() -ceq $Recipient -and $toggle -and $toggle.checked -and
     (Get-WxsControl $page 'savetmpr' '임시저장' Link) -and $editor.GetFieldText('본문').Trim())
 }
+function Get-VerifiedBody($file,$record) {
+ $base=(Resolve-Path 'private/official-drafts').Path+'\'
+ $odt=Get-Item -LiteralPath $file
+ if(!$odt.FullName.StartsWith($base) -or $odt.Extension -ine '.odt' -or $odt.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'SOURCE_REQUIRED'}
+ if(!$record.attachments.Count){throw 'ATTACHMENTS_REQUIRED'}
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $zip=[IO.Compression.ZipFile]::OpenRead($odt.FullName)
+ try{
+  $xml=New-Object Xml.XmlDocument
+  $xml.XmlResolver=$null
+  $xml.Load($zip.GetEntry('content.xml').Open())
+  $ps=$xml.SelectNodes("//*[local-name()='text']/*[local-name()='p'][not(.//*[local-name()='bookmark'])]")
+  $result=($ps|ForEach-Object {$_.InnerText}) -join ''
+  $result=$result -replace '\s+',''
+  $suffix='붙임'
+  $i=0
+  foreach($item in $record.attachments){
+   $i++
+   if($record.attachments.Count -gt 1){$suffix+="$i."}
+   $suffix+=($item.name+$item.quantity+'.' -replace '\s+','')
+  }
+  if(!$result.EndsWith($suffix+'끝.')){throw 'ODT_BODY_MISSING'}
+  foreach($x in $record.attachments){if(!$x.name -or !$result.Contains(($x.name -replace '\s+',''))){throw 'ATTACHMENT_BODY_MISMATCH'}}
+  return $result
+ }finally{$zip.Dispose()}
+}
 function Get-Parts($el) {
  $el.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition)
 }
-if($Action -in 'Choose','SkipRestore','CancelClose','AutoNotice','Success'){
+if($Action -in 'Choose','ChooseFiles','SkipRestore','CancelClose','AutoNotice','Success'){
 Add-Type -ReferencedAssemblies Accessibility -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -64,10 +90,137 @@ function Get-One($collection){
  if(@($collection).Count -ne 1 -or !$collection){throw 'WXS_AMBIGUOUS'}
  @($collection)[0]
 }
+function Get-DraftFiles($draft) {
+ $odt=Get-Item -LiteralPath $draft
+ if(!$odt.FullName.StartsWith((Resolve-Path 'private/official-drafts').Path+'\') -or $odt.Extension -ine '.odt' -or ($odt.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($odt.Directory.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'BAD_DRAFT_PATH'}
+ $items=@(Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $odt.DirectoryName 'files.json') |ConvertFrom-Json|ForEach-Object {$_})
+ $record=Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $odt.DirectoryName 'draft.json')|ConvertFrom-Json
+ if($items.Count -ne $record.attachments.Count -or @($items|ForEach-Object {[IO.Path]::GetFileName($_.path)}|Sort-Object -Unique).Count -ne $items.Count){throw 'INVALID_FILE_MANIFEST'}
+ foreach($x in $items){
+  $f=Get-Item -LiteralPath $x.path
+  if($f.Attributes -band [IO.FileAttributes]::ReparsePoint -or $f.DirectoryName -ine $odt.DirectoryName -or $f.FullName -eq $odt.FullName -or $f.Extension -notin '.hwpx','.pdf','.hwp','.xlsx','.docx','.pptx','.zip','.odt' -or $f.Length -ne $x.length -or (Get-FileHash -LiteralPath $f.FullName).Hash -cne $x.sha256){throw 'UNVERIFIED_ATTACHMENT'}
+  $f
+ }
+}
+if($Action -in 'Attach','Confirm','ConfirmTest'){
+# A modal prompt can block MSHTML.click(). Watch only new native prompts
+# owned by this editor during the guarded action, never a desktop Save As.
+$noticeRefs=@('UIAutomationClient','UIAutomationTypes','WindowsBase')
+if($PSVersionTable.PSEdition -eq 'Core'){$noticeRefs+=@('System.Text.RegularExpressions','System.Threading.Thread','System.Diagnostics.TraceSource','System.ComponentModel.Primitives','System.Collections','System.Runtime.Extensions')}
+Add-Type -ReferencedAssemblies $noticeRefs -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Windows.Automation;
+using System.Text.RegularExpressions;
+using System.Runtime.InteropServices;
+public static class DraftNotice {
+ [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint cmd);
+ [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
+ public static bool Matches(string text,string action,string title) {
+  string t=Regex.Replace(text,@"\s+","");
+  if(Regex.IsMatch(t,@"상신|발송|결재요청|복원|경로|[\\/]"))return false;
+  if(action=="remove")return Regex.IsMatch(t,@"^(선택(하신|한|된))?(첨부|붙임)(파일|문서)(을|를)?삭제하시겠습니까\?$");
+  if(action!="overwrite"||String.IsNullOrWhiteSpace(title))return false;
+  string name=Regex.Replace(title,@"\s+","");
+  string msg=t.Replace(name,"").Trim('\'','"','[',']','(',')');
+  return Regex.IsMatch(msg,@"^(동일한|같은|동일)?(이름|파일명|문서명|제목)?(의|으로|인)?(이미)?(임시저장(된|한)?)?(파일|문서|기안문|기안문서)?(이|가)?(이미)?(존재합니다|있습니다|저장되어있습니다|있습니다만)[.,]?(기존(파일|문서)(을|를)?)?(덮어쓰시겠습니까|덮어쓰기하시겠습니까|덮어쓰겠습니까|덮어씌우시겠습니까|덮어쓸까요|바꾸시겠습니까)\?$")
+     && (t.Contains(name)||Regex.IsMatch(t,"문서명|임시저장|같은이름|동일한이름|동일파일명|동일한파일명|같은파일명|같은제목|동일한제목"));
+ }
+ public static Thread Watch(int hwnd,int pid,string action,string title) {
+  Thread worker=new Thread(delegate(){
+   Stopwatch timer=Stopwatch.StartNew();
+   while(timer.ElapsedMilliseconds<5500) {
+    try {
+     var windows=AutomationElement.RootElement.FindAll(TreeScope.Children,new PropertyCondition(AutomationElement.ProcessIdProperty,pid));
+     foreach(AutomationElement d in windows){
+      var v=d.Current;
+      if(v.ClassName!="#32770"||!v.IsEnabled||v.IsOffscreen||v.NativeWindowHandle==hwnd)continue;
+      IntPtr owner=GetWindow((IntPtr)v.NativeWindowHandle,4);
+      if(owner!=(IntPtr)hwnd&&(owner==IntPtr.Zero||GetWindow(owner,4)!=(IntPtr)hwnd))continue;
+      string text="";int ok=0;bool cancel=false;
+      foreach(AutomationElement c in d.FindAll(TreeScope.Descendants,Condition.TrueCondition)){
+       var x=c.Current;
+       if(x.ClassName=="Edit")return;
+       if(x.ClassName=="Static")text+=x.Name;
+       if(x.ClassName=="Static"&&x.Name=="정상적으로 처리되었습니다.")return;
+       if(!x.IsEnabled||x.ClassName!="Button")continue;
+       if(Regex.IsMatch(x.Name,@"^(예(\(&?Y\))?|확인|덮어쓰기)$")){if(ok!=0)return;ok=x.NativeWindowHandle;}
+       if(Regex.IsMatch(x.Name,@"^(아니[오요](\(&?N\))?|취소)$"))cancel=true;
+      }
+      if(ok!=0&&cancel&&Matches(text,action,title))PostMessage((IntPtr)ok,0xf5,IntPtr.Zero,IntPtr.Zero);
+      return;
+     }
+    }catch{}
+    Thread.Sleep(65);
+   }
+  });worker.IsBackground=true;worker.Start();return worker;
+ }
+}
+'@
+}
+function Clear-CopyFiles($page,$count){
+ $box=$page.getElementById('HSFileBox')
+ if(!$box -or !$box.offsetWidth -or !$count){throw 'VISIBLE_ATTACHMENT_BOX_REQUIRED'}
+ $rows=@($box.getElementsByTagName('input')|Where-Object {$_.type -eq 'checkbox' -and !$_.disabled -and $_.offsetWidth -and !$_.parentElement.getElementsByTagName('th').length})
+ # Exclude the all-files toggle only if it is explicitly marked as such.
+ $rows=@($rows|Where-Object {$_.parentElement.tagName -ne 'TH' -and $_.title -notmatch '전체'})
+ if($rows.Count -ne $count){throw 'ATTACHMENT_ROWS_AMBIGUOUS'}
+ $delete=Get-One @(foreach($tag in 'a','button','input'){
+   $page.getElementsByTagName($tag)|Where-Object {
+    $_.offsetWidth -and !$_.disabled -and ($tag -ne 'input' -or $_.type -eq 'button') -and
+    (($_.title -replace '\s','') -eq '파일삭제' -or ($_.innerText -replace '\s','') -eq '파일삭제' -or ($_.value -replace '\s','') -eq '파일삭제')
+   }
+ })
+ foreach($row in $rows){if(!$row.checked){$row.click()}}
+ if(@($rows|Where-Object {$_.checked}).Count -ne $count){throw 'ATTACHMENT_SELECTION_CHANGED'}
+ $null=[DraftNotice]::Watch($root.Current.NativeWindowHandle,$EditorId,'remove','')
+ $delete.click()
+ $timer=[Diagnostics.Stopwatch]::StartNew()
+ do{
+  if((Get-FileCount $page) -eq 0){return}
+  Start-Sleep -Milliseconds 80
+ }while($timer.ElapsedMilliseconds -lt 2500)
+ throw 'ATTACHMENT_REMOVAL_UNVERIFIED'
+}
+function Get-FileCount($page){
+ $head=Get-One @($page.getElementsByTagName('a')|Where-Object {$_.title -eq '결재정보'})
+ if(($head.innerText -replace '\s+','') -notmatch '^결재정보(\d+)$'){throw 'FILE_COUNT_UNAVAILABLE'}
+ [int]$Matches[1]
+}
+function Confirm-DraftFiles($page,$draft){
+ $files=@(Get-DraftFiles $draft)
+ if((Get-FileCount $page) -ne $files.Count){throw 'ATTACHMENT_COUNT_MISMATCH'}
+ $box=$page.getElementById('HSFileBox')
+ $text=[string]$box.innerText
+ $pos=0
+ foreach($f in $files){
+  $at=$text.IndexOf($f.Name,$pos,[StringComparison]::Ordinal)
+  if($at -lt 0){throw 'FILE_NAME_OR_ORDER_MISMATCH'}
+  $pos=$at+$f.Name.Length
+ }
+}
+if($Action -eq 'ChooseFiles'){
+ if(!$EditorId -or $Title -notmatch '^표준서식\(결재\d+인,협조\d+인\)_?$' -or $root.Current.IsEnabled){throw 'FILE_OPEN_REQUIRED'}
+ $dlg=Get-One @((Get-Parts $root)|Where-Object {$_.Current.ClassName -eq '#32770' -and $_.Current.Name -ceq '열기' -and $_.Current.IsEnabled})
+ $items=@(Get-Parts $dlg)
+ $null=Get-One @($items|Where-Object {$_.Current.AutomationId -eq '1136' -and $_.Current.Name -ceq '모든 파일 (*.*)'})
+ $edit=Get-One @($items | Where-Object {$_.Current.ClassName -eq 'Edit' -and $_.Current.AutomationId -eq '1148'})
+ $btn=Get-One @($items | Where-Object {$_.Current.ClassName -eq 'Button' -and $_.Current.AutomationId -eq '1' -and $_.Current.Name -eq '열기(O)'})
+ $files=@(Get-DraftFiles $Path)
+ $ticket=Join-Path (Split-Path $Path) "attach-$EditorId.json"
+ $info=Get-Content -LiteralPath $ticket -Raw|ConvertFrom-Json
+ if(!$files.Count -or $info.manifest -cne (Get-FileHash -LiteralPath (Join-Path (Split-Path $Path) 'files.json')).Hash -or !$btn.Current.IsEnabled -or !$edit.Current.IsEnabled -or $info.hash -cne (Get-FileHash -LiteralPath $Path).Hash -or ([DateTime]::UtcNow-[datetime]$info.at).TotalMinutes -gt 6){throw 'ATTACH_CONTEXT_REQUIRED'}
+ $text=($files|ForEach-Object {'"'+$_.FullName+'"'}) -join ' '
+ [NativeField]::SetValue($edit.Current.NativeWindowHandle,$text)
+ [NativeField]::Invoke($btn.Current.NativeWindowHandle)
+ 'attachRequested=true'
+ return
+}
 if($Action -eq 'Choose'){
  if(!$EditorId -or $Title -cne '열기' -or $root.Current.ClassName -ne '#32770'){throw 'WXS_OPEN_REQUIRED'}
  $wins=[AutomationElement]::RootElement.FindAll([TreeScope]::Children,[PropertyCondition]::new([AutomationElement]::ProcessIdProperty,$app.Id))
- $null=Get-One @($wins | Where-Object {$_.Current.Name -match '^표준서식\(결재\d+인,협조\d+인\)$'})
+ $null=Get-One @($wins | Where-Object {$_.Current.Name -match '^표준서식\(결재\d+인,협조\d+인\)_?$'})
  $items=@(Get-Parts $root)
  $null=Get-One @($items | Where-Object {$_.Current.Name -eq 'ODT (*.odt)'})
  $edit=Get-One @($items | Where-Object {$_.Current.ClassName -eq 'Edit' -and $_.Current.AutomationId -eq '1148'})
@@ -117,6 +270,11 @@ if($Action -eq 'Success'){
  return
 }
 if($Action -eq 'Dialogs'){
+ foreach($child in (Get-Parts $root)){
+  if($child.Current.ClassName -in '#32770','ComboBox' -or $child.Current.AutomationId -in '1148','1'){
+    "$($child.Current.ClassName) $($child.Current.Name) $($child.Current.AutomationId) $($child.Current.IsEnabled) $($child.Current.NativeWindowHandle)"
+  }
+ }
  $windows=[AutomationElement]::RootElement.FindAll([TreeScope]::Children,[PropertyCondition]::new([AutomationElement]::ProcessIdProperty,$app.Id))
  foreach($win in $windows){
   $v=$win.Current
@@ -226,9 +384,16 @@ if($pane.Count -ne 1){
    $main=Get-One @($pane|Where-Object {$_.Current.NativeWindowHandle -ne $p.Current.NativeWindowHandle})
    $owner=[WebDocument]::Read([IntPtr]$main.Current.NativeWindowHandle)
    $name=$dialog.getElementById('svrFileNm').value
+   if($Path){
+    $manifest=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path (Split-Path $Path) 'draft.json')|ConvertFrom-Json
+    if((Get-FileCount $owner) -ne $manifest.attachments.Count){throw 'ATTACHMENT_COUNT_MISMATCH'}
+    if($manifest.attachments.Count){Confirm-DraftFiles $owner $Path}
+   }
    if(!(Test-ExternalCopy $owner) -or $name -cne ('[시험용·발송금지] '+$SourceTitle)){throw 'EXTERNAL_SAVE_MISMATCH'}
    $save=Get-One @($dialog.getElementsByTagName('a')|Where-Object {([string]$_.innerText).Trim() -ceq '저장' -and $_.offsetWidth})
+   $watcher=[DraftNotice]::Watch($root.Current.NativeWindowHandle,$EditorId,'overwrite',$name)
    $save.click()
+   $watcher.Join()
    "saveConfirmed=true"
    return
   }
@@ -239,8 +404,12 @@ if($pane.Count -ne 1){
    $main=Get-One @($pane|Where-Object {$_.Current.NativeWindowHandle -ne $p.Current.NativeWindowHandle})
    $owner=[WebDocument]::Read([IntPtr]$main.Current.NativeWindowHandle)
    if($owner.location.hostname -ne 'klef.gwe.go.kr' -or $owner.getElementById('Sj').value -cne $name -or $owner.getElementById('recpList').innerText.Trim() -cne '내부결재'){throw 'SAVE_OWNER_MISMATCH'}
+   if((Get-FileCount $owner) -ne $record.attachments.Count){throw 'ATTACHMENT_COUNT_MISMATCH'}
+   if($record.attachments.Count){Confirm-DraftFiles $owner $Path}
    $save=Get-One @($dialog.getElementsByTagName('a')|Where-Object {([string]$_.innerText).Trim() -ceq '저장' -and $_.offsetWidth -gt 0})
+   $watcher=[DraftNotice]::Watch($root.Current.NativeWindowHandle,$EditorId,'overwrite',$name)
    $save.click()
+   $watcher.Join()
    "saveConfirmed=true"
    return
   }
@@ -257,6 +426,17 @@ $hwp=$frame.getElementById('editor1').object
 $subject=(Element 'Sj').value
 $body=$hwp.GetFieldText('본문')
 $ct=$hwp.GetFieldText('결재제목')
+if($Action -eq 'FileControls'){
+ if(!$EditorId){throw 'EDITOR_REQUIRED'}
+ foreach($t in 'a','button','input','object','iframe','span','div','table','ul','select'){
+  foreach($el in $doc.getElementsByTagName($t)){
+   if($el.offsetWidth -and ("$($el.id) $($el.title) $($el.className)" -match '첨부|붙임|파일|file|atch|attach|upload|추가' -or ($t -in 'a','button' -and $el.innerText -match '파일|첨부|추가|찾아보기'))){
+    "$t id=$($el.id) class=$($el.className) title=$($el.title)"
+   }
+  }
+ }
+ return
+}
 if($Action -eq 'Benchmark'){
  $script:WxsLocatorCache=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
  [void][IO.Directory]::CreateDirectory($script:WxsLocatorCache)
@@ -303,7 +483,7 @@ function Invoke-DraftLink($id,$caption){
  $link.click()
 }
 if($Action -eq 'Import'){
- if(!$EditorId -or $subject -or $body -or $ct -or $Title -notmatch '^표준서식\(결재\d+인,협조\d+인\)$'){throw 'WXS_NOT_BLANK'}
+ if(!$EditorId -or $subject -or $body -or $ct -or $Title -notmatch '^표준서식\(결재\d+인,협조\d+인\)_?$'){throw 'WXS_NOT_BLANK'}
  Invoke-DraftLink 'loaddoc' '읽어오기'
 }
 if($Path){
@@ -316,6 +496,9 @@ if($Path){
  $internal=$hwp.GetFieldText('수신').Trim() -ceq '내부결재'
  "title=$($subject -ceq $data.title) field=$($ct.Trim() -ceq $data.title) body=$matched/$($data.body.Count) related=$related end=$($body.Trim().EndsWith('끝.')) recipient=$internal"
  $expected=Compact ("1. 관련: $($ref.agency)-$($ref.number)($($d.Year). $($d.Month). $($d.Day).) "+($data.body -join ' ')+'  끝.')
+ if($data.attachments.Count){
+  $expected=Get-VerifiedBody $Path $data
+ }
  "exact=$((Compact $body) -ceq $expected)"
 }
 if($Action -eq 'Info'){
@@ -335,14 +518,44 @@ if($SourceTitle){
  "titleMatch=$($subject -ceq ('[시험용·발송금지] '+$SourceTitle) -and $ct -ceq $subject) verifiedAutoCopy=$(Test-ExternalCopy $doc)"
 }
 if($Action -eq 'SaveTest'){
+ if($Path){
+  if((Get-FileCount $doc) -ne $data.attachments.Count){throw 'ATTACHMENT_COUNT_MISMATCH'}
+  if($data.attachments.Count){Confirm-DraftFiles $doc $Path}
+ }
  if(!(Test-ExternalCopy $doc)){throw 'EXTERNAL_NOT_VERIFIED'}
  Invoke-DraftLink 'savetmpr' '임시저장'
  "saveRequested=true"
  return
 }
+if($Action -in 'Attach','VerifyFiles'){
+ $recipientText=(Element 'recpList').innerText.Trim()
+ $ok=($internal -and $data.recipient -ceq '내부결재' -and $recipientText -ceq '내부결재') -or
+     (!$internal -and $Recipient -and $recipientText -ceq $Recipient -and $data.recipient -ceq $Recipient)
+ if(!$EditorId -or !$ok -or !$data.title -or $subject -cne $data.title -or $ct -cne $data.title -or (Compact $body) -cne $expected){throw 'DRAFT_REQUIRED'}
+ $files=@(Get-DraftFiles $Path)
+ if($Action -eq 'VerifyFiles'){
+  Confirm-DraftFiles $doc $Path
+  "attachmentsVerified=$($files.Count)"
+  return
+ }
+ if(!$root.Current.IsEnabled -or $Title -notmatch '^표준서식\(결재\d+인,협조\d+인\)_?$' -or (Element 'Sj').readOnly -or !(Get-WxsControl $doc 'savetmpr' '임시저장' Link)){throw 'EDITABLE_DRAFT_REQUIRED'}
+ $count=Get-FileCount $doc
+ $link=Element 'btnAttAdd'
+ if($files.Count -and (!$link.offsetWidth -or $link.title -cne '파일추가(새창열기)' -or $link.disabled)){throw 'FILE_ADD_UNAVAILABLE'}
+ if($count){
+  if(!$SourceTitle -or $Title -ceq $SourceTitle){throw 'REWRITE_COPY_REQUIRED'}
+  Clear-CopyFiles $doc $count
+ }
+ if(!$files.Count){'attachmentsVerified=0';return}
+ if((Get-FileCount $doc) -ne 0){throw 'FILE_ADD_UNAVAILABLE'}
+ @{at=[datetime]::UtcNow.ToString('o');hash=(Get-FileHash -LiteralPath $Path).Hash;manifest=(Get-FileHash -LiteralPath (Join-Path (Split-Path $Path) 'files.json')).Hash}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path (Split-Path $Path) "attach-$EditorId.json") -Encoding UTF8
+ (Element 'btnAttAdd').click()
+ return
+}
 if($Action -eq 'Save'){
  $count=Get-One @($doc.getElementsByTagName('a')|Where-Object {$_.title -eq '결재정보'})
- if(!$EditorId -or !$data.title -or $subject -cne $data.title -or $ct -cne $data.title -or !$internal -or $data.recipient -cne '내부결재' -or (Element 'recpList').innerText.Trim() -cne '내부결재' -or $data.attachments.Count -ne 0 -or (Compact $count.innerText) -ne '결재정보0' -or (Compact $body) -cne $expected){throw 'WXS_DRAFT_MISMATCH'}
+ if(!$EditorId -or !$data.title -or $subject -cne $data.title -or $ct -cne $data.title -or !$internal -or $data.recipient -cne '내부결재' -or (Element 'recpList').innerText.Trim() -cne '내부결재' -or (Compact $count.innerText) -ne ('결재정보'+$data.attachments.Count) -or (Compact $body) -cne $expected){throw 'WXS_DRAFT_MISMATCH'}
+ if($data.attachments.Count){Confirm-DraftFiles $doc $Path}
  Invoke-DraftLink 'savetmpr' '임시저장'
  "saveRequested=true"
 }

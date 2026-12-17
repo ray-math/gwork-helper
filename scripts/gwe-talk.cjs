@@ -19,9 +19,9 @@ const redact = text => clean(text)
   .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,'[이메일]')
   .replace(/https?:\/\/\S+/gi,'[링크]');
 const {parseAttachments,downloadRoots}=require('./gwe-attachments.cjs');
-function search({file,name,terms,days,offset=0,csv=false,roots,direction='both',now=Date.now()}){
+function search({file,name,terms,days,offset=0,csv=false,recent=false,roots,direction='both',now=Date.now()}){
   if(typeof name!=='string'||!name.trim())fail('PROFILE_REQUIRED');
-  if(!Array.isArray(terms)||(!csv&&!terms.length)||terms.length>5||terms.some(t=>typeof t!=='string'||!t.trim()||t.length>80)||
+  if(!Array.isArray(terms)||(!csv&&!recent&&!terms.length)||(recent&&(csv||!days||days>7))||terms.length>5||terms.some(t=>typeof t!=='string'||!t.trim()||t.length>80)||
     !Number.isSafeInteger(offset)||offset<0||(days!==undefined&&(!Number.isInteger(days)||days<1||days>3650))||!['recv','send','both'].includes(direction))fail('INVALID_SEARCH');
   const words=terms.map(clean);
   if(words.some(word=>!word))fail('INVALID_SEARCH');
@@ -38,13 +38,14 @@ function search({file,name,terms,days,offset=0,csv=false,roots,direction='both',
     if(filenames)db.function('file_names',{deterministic:true},raw=>parseAttachments(raw,[]).map(f=>f.name).join('\n'));
     const cols="coalesce(msg_subject,'')||char(10)||coalesce(msg_srh_content,'')"+(filenames?"||char(10)||file_names(msg_file_list)":"");
     const condition=words.map(()=>"(instr(lower("+cols+"),lower(?))>0)").join(' AND ')||'1';
+    const limit=recent?16:5;
     const rows=db.prepare('SELECT msg_kind,msg_send_date,msg_subject,msg_srh_content,'+(files?'msg_file_list':'NULL AS msg_file_list')+' FROM tbl_message '+
       "WHERE msg_owner_id=? AND msg_kind IN ('recv','send') AND group_id=msg_kind "+
       "AND (?='both' OR msg_kind=?) AND msg_send_date>=? AND msg_send_date<? AND "+condition+
       ' ORDER BY msg_send_date DESC,rowid DESC LIMIT ? OFFSET ?').all(owners[0].msg_owner_id,direction,direction,
-        days?utcKey(now-days*86400000):'',utcKey(now+1000),...words,csv?-1:6,offset);
+        days?utcKey(now-days*86400000):'',utcKey(now+1000),...words,csv?-1:limit+1,offset);
     const dirs=roots??(csv?[]:downloadRoots());
-    return {more:!csv&&rows.length>5,items:(csv?rows:rows.slice(0,5)).map(row=>{
+    return {more:!csv&&rows.length>limit,items:(csv?rows:rows.slice(0,limit)).map(row=>{
       const text=redact(row.msg_srh_content);
       const files=parseAttachments(row.msg_file_list,dirs);
       const hits=words.map(w=>text.toLowerCase().indexOf(w.toLowerCase())).filter(i=>i>=0);

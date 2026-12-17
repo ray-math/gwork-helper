@@ -13,7 +13,8 @@ function validate(input){
         input.value!==undefined&&!valid(input.value))fail('PORTAL_INPUT_INVALID');
     return input;
   }
-  if(['brief','bulk'].includes(input?.op)){
+  if(['sources','readFiles'].includes(input?.op))return require('./reader.cjs').validate(input);
+  if(['brief','bulk','delta'].includes(input?.op)){
     if(!require('./bulk.cjs').validate(input))fail('PORTAL_INPUT_INVALID');
     return input;
   }
@@ -56,7 +57,7 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
   const hold=raw?.hold===true;
   if(hold){raw={...raw};delete raw.hold;}
   const input=validate(raw),origin=origins[command];
-  if(['budget','brief','bulk'].includes(input.op)&&(command!=='edufine'||!session.context.pages().some(p=>allowed(p,origin))))fail('EDUFINE_NOT_OPEN');
+  if(['budget','brief','bulk','delta','sources','readFiles'].includes(input.op)&&(command!=='edufine'||!session.context.pages().some(p=>allowed(p,origin))))fail('EDUFINE_NOT_OPEN');
   const page=await openService(session,command,input.page);
   const guard=await installTakeover(page);
   if(input.op==='controlStatus')return {ok:true,
@@ -79,7 +80,8 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
     if(!frame)fail('PORTAL_FRAME_REQUIRED');
     const check=async()=>{
       if(disconnected()||!allowed(page,origin)||!allowed(frame,origin))fail('PORTAL_UNAVAILABLE');
-      if(control&&await control.state()!=='idle')fail('MANUAL_CONTROL');
+      const status=control&&await control.state();
+      if(control&&status!=='idle')fail(status==='busy'?'SESSION_BUSY':'MANUAL_CONTROL');
       await guard.beforeStep();
     };
     await check();
@@ -87,7 +89,8 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
     if(await frame.locator('input[type=password]:visible').count())fail('SESSION_EXPIRED');
     const args={page,frame,origin,input,outputDir,check};
     const result=input.op==='lookup'?await require('../portal/lookup.cjs').run({...args,frames,activeFrame,perform}):
-      ['bulk','brief'].includes(input.op)?await require('./bulk.cjs').run(args):
+      ['sources','readFiles'].includes(input.op)?await require('./reader.cjs').run({...args,activeFrame}):
+      ['bulk','brief','delta'].includes(input.op)?await require('./bulk.cjs').run(args):
       input.op==='menus'?await require('../portal/menus.cjs').run(args):
       input.op==='budget'?await require('./budget.cjs').run(args):await perform(args);
     await check();
@@ -420,13 +423,18 @@ async function perform({page,frame,origin,input,outputDir,check}){
   if(op==='open'&&row===name&&name.length>12&&await target.evaluate(n=>!!n.closest('td a')&&n.closest('a').title.includes('문서열기'))){
     return editor.withViewer(name,click,check);
   }
+  if(op==='open'&&name==='업무담당확인'&&!row&&frame===page.mainFrame()&&origin===origins.edufine){
+    if(!await target.evaluate(n=>!!n.closest('[role=treeitem],[role=tree],[role=menu],nav')&&!n.closest('table,form,[role=dialog]')))fail('PORTAL_TARGET_INVALID');
+    await click();
+    return {opened:true};
+  }
   // Only list views. Commands such as 결재, 반려, 기안, 재작성 or 임시저장 are not navigation.
   if(op==='open'&&!row&&/^(결재현황|결재(?:진행|완료|대기|요청)함|(?:결재진행|결재완료|결재대기|결재요청|반려|미완료|중단한|임시저장|자동저장|기안|제출대상|제출완료)문서|기안함|반려함|임시저장함|제출현황|제출목록)$/.test(name.replace(/\s/g,''))){
     if(!await target.evaluate(n=>!n.closest('form button[type=submit],input[type=submit],[role=dialog],tr,[role=row]')))fail('PORTAL_TARGET_INVALID');
     await click();
     return {opened:true};
   }
-  if(op==='open'&&/^(메인페이지로 이동|공람|공람함|공람완료|공람대기|공람이력|공람문서|문서관리|문서함|업무메뉴|내문서함|공람게시판|문서등록대장|문서등록대장\(다년도검색\)|문서대장|문서접수대장|접수대장|접수문서|접수문서함|업무관리|목록|문서조회|조회|검색|다음|이전|더보기|문서정보|첨부파일|본문보기|문서보기)$/.test(name)){
+  if(op==='open'&&/^(메인페이지로 이동|공람|공람함|공람완료|공람대기|공람이력|공람문서|문서관리|문서함|업무메뉴|내문서함|공람게시판|문서등록대장|문서등록대장\(다년도검색\)|문서대장|접수함|문서접수대장|접수대장|접수문서|접수문서함|업무관리|목록|문서조회|조회|검색|다음|이전|더보기|문서정보|첨부파일|본문보기|문서보기)$/.test(name)){
     await click();
     return {opened:true};
   }

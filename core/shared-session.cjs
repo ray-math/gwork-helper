@@ -156,7 +156,8 @@ function controller(session,control,config){
       tabs:{open:created-closed,assigned:lanes.size,opening:opening.size,idle:idle.size,pending:pending.size,created,reused,retired,reclaimed,panelHits}};
     if(command==='connect')return {ok:true,connected:true,reused:true};
     const tab=command==='tab'?validateTab(input):null;
-    if(!main){
+    // The launcher can be closed while an isolated task is still open.
+    if(!main&&!(tab&&lanes.has(tab.id))){
       if(!['tab','show-main','act'].includes(command))fail('SESSION_NOT_READY');
       if(tab&&!['open','start'].includes(tab.action)&&!tab.auto)fail('TAB_NOT_OPEN');
       if(disconnected())fail('SESSION_CONNECTION_LOST');
@@ -342,7 +343,8 @@ function pageController(session,control,{root,runId,outputDir,topic,warm}){
       }
       if(topic&&(command==='act'||command==='start')){
         if(disconnected())fail('SESSION_CONNECTION_LOST');
-        if(await control.startTask()!=='idle')fail('MANUAL_CONTROL');
+        const status=await control.startTask();
+        if(status!=='idle')fail(status==='busy'?'SESSION_BUSY':'MANUAL_CONTROL');
         if(command==='start'){
           const steps=lookupRoute({root,topic});
           if(warm&&!route.length)route.push(...steps);

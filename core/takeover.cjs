@@ -2,12 +2,15 @@
 const {randomUUID}=require('node:crypto');
 // Reuse the guard for this Playwright page across hot module reloads.
 const installed=globalThis[Symbol.for('gwork-helper.takeover.pages')]??=new WeakMap();
+const installing=globalThis[Symbol.for('gwork-helper.takeover.installing')]??=new WeakMap();
+function busy(){throw Object.assign(new Error('SESSION_BUSY'),{safeCode:'SESSION_BUSY'});}
 function manual(){throw Object.assign(new Error('MANUAL_CONTROL'),{safeCode:'MANUAL_CONTROL'});}
 
 // Only an observed, marked click can carry control across one same-origin navigation.
 function mount({key,initial,origin}){
   if(location.origin!==origin || window[key])return;
-  const events=['pointerdown','mousedown','click','keydown','beforeinput','input','wheel','paste'];
+  // Scrolling alone does not transfer ownership. Actual edits still emit input.
+  const events=['pointerdown','mousedown','click','keydown','beforeinput','input','paste'];
   if(window.top!==window){
     try{if(window.top.location.origin!==origin)return;}catch{return;}
     const relay=e=>window.top[key]?.('input',e);
@@ -171,9 +174,8 @@ function mount({key,initial,origin}){
     if(!e.isTrusted)return;
     if(e.key==='Escape'){set('paused');return;}
     if(e.target===host||e.composedPath().some(n=>n.hasAttribute?.('data-neis-control')))return;
-    if(e.type==='wheel'&&state!=='busy'&&!task)return;
     if(e.type==='keydown'&&['Shift','Control','Alt','Meta'].includes(e.key))return;
-    if(intended && (e.composedPath().includes(intended)||intended.control===e.target) && !['wheel','paste'].includes(e.type) && (e.type!=='keydown'||e.key==='Delete')){
+    if(intended && (e.composedPath().includes(intended)||intended.control===e.target) && e.type!=='paste' && (e.type!=='keydown'||e.key==='Delete')){
       if(state==='busy'&&e.type==='click')approvedClick=true;
       if(state!=='busy'){e.preventDefault();e.stopImmediatePropagation();}
       return;
@@ -211,6 +213,7 @@ function mount({key,initial,origin}){
       explainPause('확인 필요','attention');
     }
     if(op==='resume'&&state==='paused')set('idle');
+    if(state==='busy'&&(op==='begin'||(op==='mark'&&intended)))return 'occupied';
     if(op==='begin'&&state==='idle')set('busy');
     if(op==='end'&&state==='busy')set('idle');
     if(op==='mark'&&state==='busy')intended=node;
@@ -221,6 +224,14 @@ function mount({key,initial,origin}){
 
 async function installTakeover(page){
   if(installed.has(page))return installed.get(page).api;
+  // Reserve before the first await, including calls from reloaded service modules.
+  if(installing.has(page))return installing.get(page);
+  const pending=attachGuard(page);
+  installing.set(page,pending);
+  try{return await pending;}finally{installing.delete(page);}
+}
+
+async function attachGuard(page){
   const key='__takeover_'+randomUUID();
   const origin=new URL(page.url()).origin;
   await page.addInitScript(mount,{key,origin,initial:'paused'});
@@ -228,7 +239,11 @@ async function installTakeover(page){
   if(page.frames)await Promise.all(page.frames().filter(f=>f!==page.mainFrame()&&URL.canParse(f.url())&&new URL(f.url()).origin===origin)
     .map(f=>f.evaluate(mount,{key,origin,initial:'idle'}).catch(()=>{})));
   const command=async op=>page.evaluate(({key,op})=>window[key]?.(op)??'paused',{key,op}).catch(()=>'paused');
-  const requireBusy=async op=>{if(await command(op)!=='busy')manual();};
+  const requireBusy=async op=>{
+    const state=await command(op);
+    if(state==='occupied')busy();
+    if(state!=='busy')manual();
+  };
   const reason=()=>page.locator('[data-neis-control] .dock').evaluateAll(nodes=>nodes.map(n=>n.dataset.reason).filter(Boolean)[0]??null);
   const api={
     prepareReuse:()=>command('recycle'),canRetire:()=>command('retire'),expireRead:()=>command('expire'),
@@ -241,11 +256,13 @@ async function installTakeover(page){
 }
 
 async function withTarget(page,target,action){
+  if(installing.has(page))await installing.get(page);
   const guard=installed.get(page);
   if(!guard)return action();
   const {key,api,command}=guard;
   const startURL=page.url();
   const marked=await target.evaluate((node,key)=>window[key]?.('mark',node),key,{timeout:4000});
+  if(marked==='occupied')busy();
   if(marked!=='busy')manual();
   try{
     const result=await action();

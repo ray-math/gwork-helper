@@ -29,6 +29,5 @@
 
 에듀파인에서 이 기기의 앱 연결을 계속 허용하겠다고 사용자가 정한 경우에만 설치 루트에서 `./scripts/setup-neis.ps1 -KlefDevice Remember`를 한 번 실행한다. 철회는 `-KlefDevice Forget`이다. 다음 전용 Edge 시작부터 klef.gwe.go.kr의 이 PC 연결에만 적용한다. 외부 앱 실행과 다른 기기 접근은 포함하지 않는다.
 
-에듀파인의 WXSClient 항상 허용 요청은 전용 Edge가 닫힌 상태에서 설치 루트의 `./scripts/setup-neis.ps1 -WxsProtocol Remember`로 한 번 적용한다. 최초 프로필은 자동 생성하며 철회는 `-WxsProtocol Forget`이다. 서명·연결 프로그램이 다르면 실행하지 않는다. WXS_VIEWER_NOT_READY는 실제 창이 확인되지 않은 상태다. 기존 창과 권한을 확인하기 전 열기를 반복하지 않는다.
 
-WXSClient 열기 허용은 설치 창에서 선택한 경우에만 전용 Edge에 적용한다. 기존 사용자가 항상 허용을 요청하면 전용 창을 닫은 상태에서 `./scripts/setup-neis.ps1 -WxsProtocol Remember`를 실행한다. CLOSE_GWORK_EDGE이면 미저장 작업을 보호하고 창 종료 후 재개한다. WXS_HANDLER_UNVERIFIED이면 앱 등록·서명 확인이 필요하다. 기기 접근 권한과 별개다.
+새 설치 시 전용 Edge가 시작되기 전에 등록·서명을 확인해 에듀파인 WXSClient만 자동 허용한다. 이전 설치에서 허용을 요청하면 `./scripts/setup-neis.ps1 -WxsProtocol Auto`로 다음 시작에 적용한다. 철회는 창을 닫은 상태에서 `-WxsProtocol Forget`. 기기 접근 권한과 별개다. WXS_VIEWER_NOT_READY이면 기존 창·등록·서명을 먼저 확인한다.

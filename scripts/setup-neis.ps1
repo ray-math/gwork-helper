@@ -1,7 +1,13 @@
 ﻿[CmdletBinding()]
-param([string]$CertificatePath, [switch]$Check, [switch]$RememberEdge, [switch]$OfferOpen, [switch]$Wizard, [ValidateSet('Remember','Forget')][string]$KlefDevice, [ValidateSet('Remember','Forget')][string]$WxsProtocol)
+param([string]$CertificatePath, [switch]$Check, [switch]$RememberEdge, [switch]$OfferOpen, [switch]$Wizard, [switch]$ChangePassword, [switch]$RenewCertificate, [ValidateSet('Remember','Forget')][string]$KlefDevice, [ValidateSet('Remember','Forget','Auto')][string]$WxsProtocol)
 
 $ErrorActionPreference = 'Stop'
+# Node can inherit a PowerShell 7 module path while starting Windows PowerShell.
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+if ($ChangePassword -or $RenewCertificate) {
+    if ($Check -or $KlefDevice -or $WxsProtocol -or $RememberEdge -or $CertificatePath -or $OfferOpen) { throw 'INVALID_SETUP_OPTIONS' }
+    $Wizard = $true
+}
 . (Join-Path $PSScriptRoot 'node-runtime.ps1')
 $root = Split-Path $PSScriptRoot -Parent
 $privateDir = Join-Path $root 'private'
@@ -60,9 +66,17 @@ $nodeVersion = & $node -p 'process.versions.node'
 if ([version]$nodeVersion -lt [version]'22.13.0') { throw 'Node.js 22.13 이상이 필요합니다.' }
 $edge = Read-NeisSetupJson $edgeFile
 $dedicated = $edge.mode -ceq 'dedicated' -and $edge.sessionPermissions -is [bool] -and $edge.sessionPermissions
+function Set-WxsAuto([bool]$Enabled) {
+    if ($edge.wxsAuto -is [bool] -and $edge.wxsAuto -eq $Enabled) { return }
+    $edge | Add-Member -Force -MemberType NoteProperty -Name wxsAuto -Value $Enabled
+    $temp = Join-Path $privateDir ([guid]::NewGuid().ToString('N')+'.tmp')
+    New-NeisSetupJson $temp $edge
+    [IO.File]::Replace($temp,$edgeFile,[NullString]::Value)
+}
 if ($WxsProtocol) {
     # Configuration runs before first login or with the dedicated profile closed.
     if (!$dedicated -or !$hasOwner -or $Check -or $Wizard -or $KlefDevice -or $CertificatePath -or $OfferOpen -or $RememberEdge) { throw 'DEDICATED_SETUP_REQUIRED' }
+    if ($WxsProtocol -eq 'Auto') { Set-WxsAuto $true; return }
     if ($WxsProtocol -eq 'Remember') {
         $exe=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'kedu\WXSClient.exe'
         $command=(Get-Item 'Registry::HKEY_CLASSES_ROOT\wxsclient\shell\open\command').GetValue('')
@@ -72,9 +86,11 @@ if ($WxsProtocol) {
     $script=Join-Path $PSScriptRoot 'headless-session.cjs'
     $dir=& $node $script wxs-profile
     if ($LASTEXITCODE -or !$dir) {throw 'DEDICATED_SETUP_REQUIRED'}
+    Import-Module (Join-Path $PSHOME 'Modules\CimCmdlets\CimCmdlets.psd1') -ErrorAction Stop
     if (Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object {$_.CommandLine -and $_.CommandLine.Contains($dir)}) {throw 'CLOSE_GWORK_EDGE'}
     & $node $script wxs-profile $WxsProtocol
     if ($LASTEXITCODE) {throw 'WXS_PREFERENCE_FAILED'}
+    Set-WxsAuto ($WxsProtocol -eq 'Remember')
     return
 }
 if ($KlefDevice) {
@@ -116,7 +132,6 @@ if (!$hasOwner -and (Test-Path -LiteralPath $profileFile)) { throw '기존 프�
 if (!$granted -and (Test-Path -LiteralPath $consentFile)) { throw '기존 동의 파일에 업무포털 권한이 없습니다. 기존 파일을 보존하고 중단합니다.' }
 if ($Wizard) {
     if (!$hasPlaywright) { throw 'Playwright 설치를 먼저 완료하세요.' }
-    . (Join-Path $PSScriptRoot 'setup-ui.ps1')
     $invalidSecret = $false
     if ($hasSecret) {
         try {
@@ -125,6 +140,14 @@ if ($Wizard) {
         } catch { $invalidSecret = $true }
         if ($invalidSecret) { $hasSecret = $false }
     }
+    if ($invalidSecret -and !$ChangePassword -and !$RenewCertificate) {
+        throw '저장된 인증 정보를 이 Windows 계정에서 확인하지 못했습니다. 원래 계정을 확인하거나 암호 변경을 요청하세요.'
+    }
+    if ($hasOwner -and $granted -and $hasSecret -and !$ChangePassword -and !$RenewCertificate) {
+        & $node (Join-Path $PSScriptRoot 'setup-check.cjs')
+        exit $LASTEXITCODE
+    }
+    . (Join-Path $PSScriptRoot 'setup-ui.ps1')
     $selection = Show-GworkSetup
     if (!$selection) { exit 2 }
     $CertificatePath = $selection.File
@@ -160,7 +183,8 @@ if (!$hasPlaywright) {
 }
 if ($firstSetup -or ($Wizard -and !$dedicated)) {
     $null = [IO.Directory]::CreateDirectory($privateDir)
-    if ($choice -eq 'Y' -and !$dedicated) { New-NeisSetupJson $edgeFile @{mode='dedicated'; sessionPermissions=$true} }
+    if ($choice -eq 'Y' -and !$dedicated) { New-NeisSetupJson $edgeFile @{mode='dedicated'; sessionPermissions=$true; wxsAuto=[bool]$Wizard} }
+    elseif ($Wizard -and $dedicated -and $null -eq $edge.wxsAuto) { Set-WxsAuto $true }
     if (!$hasOwner) { New-NeisSetupJson $profileFile @{ schemaVersion=2; person=@{ name=$owner }; certificate=@{id=$current.Id;expires=$current.Expires;displayName=$current.DisplayName} } }
     if (!$granted) {
         New-NeisSetupJson $consentFile @{ schemaVersion=1; browserPermissions=@(@{
@@ -206,13 +230,6 @@ if ($Wizard -and $selection.Cipher) {
     if ($LASTEXITCODE -ne 0) { throw '암호 등록에 실패했습니다.' }
 }
 $notes = @()
-if ($Wizard -and $selection.Wxs) {
-    try {
-        $null = & (Join-Path $PSScriptRoot 'setup-neis.ps1') -WxsProtocol Remember
-    } catch {
-        $notes += 'WXSClient 항상 허용은 적용되지 않았습니다. 전용 Edge를 닫고 Gwork에 WXSClient 항상 허용 설정을 요청하세요.'
-    }
-}
 & (Join-Path $PSScriptRoot 'install-neis-skill.ps1') -WarningVariable skillWarning
 if ($skillWarning) { $notes += '기존 Codex 스킬을 유지했습니다. 설치 폴더에서 사용하세요.' }
 if (($Wizard -or ($OfferOpen -and $firstSetup)) -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'gwork-shell.ps1'))) {
