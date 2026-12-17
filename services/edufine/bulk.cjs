@@ -71,16 +71,22 @@ function scan({origin,contains=[],columns=[],op,activeOnly}){
       if(rows.length===2&&line.length===1&&line[0].colSpan===head.length&&
         /^(조회된|등록된|검색된)?(자료|데이터|문서|내역|결과)(이|가)없습니다[.!]?$/.test(text(line[0]).replace(/\s/g,'')))continue;
       if(!aligned(line)||[title,...positions].some(i=>!visible(line[i]))){invalid++;continue;}
-      const values=line.map(c=>visible(c)?text(c):'');
-      if(!values[title]||values[title].length>500||positions.some(i=>values[i].length>500)){invalid++;continue;}
+      // Resolve only fields needed for matching or output. Keep the cache local to this row.
+      const values=[];
+      const value=i=>i<0?'':values[i]??=(visible(line[i])?text(line[i]):'');
+      const name=value(title);
+      if(!name||name.length>500||positions.some(i=>value(i).length>500)){invalid++;continue;}
       read++;
-      if(terms.length&&!terms.some(term=>values.some(v=>v.toLowerCase().includes(term))))continue;
-      const item={title:values[title]};
-      if(values[number]&&values[number].length<=100)item.number=values[number];
-      if(values[sender]&&values[sender].length<=120)item.sender=values[sender];
-      if(columns.length)item.values=positions.map(i=>values[i]);
+      if(terms.length&&!line.some((_,i)=>{
+        const cell=value(i).toLowerCase();
+        return terms.some(term=>cell.includes(term));
+      }))continue;
+      const item={title:name};
+      if(value(number)&&value(number).length<=100)item.number=value(number);
+      if(value(sender)&&value(sender).length<=120)item.sender=value(sender);
+      if(columns.length)item.values=positions.map(value);
       if(op==='brief'||op==='delta'){
-        const field=pattern=>values[labels.findIndex(l=>pattern.test(l))]||'';
+        const field=pattern=>value(labels.findIndex(l=>pattern.test(l)));
         const status=field(/^(진행상태|처리상태|결재상태|공람상태)$/).replace(/\s*\([^)]*\)\s*$/,'').trim();
         const due=field(/^(제출기한|제출마감일|처리기한|마감일)$/);
         const saved=field(/^저장일자$/);

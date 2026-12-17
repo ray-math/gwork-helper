@@ -204,6 +204,12 @@ function mount({key,initial,origin}){
       if(op==='expire')setTask(false);
       recycling=op==='recycle';
     }
+    if(op==='portalReload'){
+      if(state!=='busy'||task||userEdited||location.href.split('#')[0]!=='https://gwe.eduptl.kr/bpm_man_mn00_001.do')return 'unavailable';
+      recycling=true;
+      set('idle');
+      return 'idle';
+    }
     if(op==='input')input(node);
     if(op==='startTask')setTask(true);
     if(op==='finishTask')setTask(false);
@@ -246,7 +252,7 @@ async function attachGuard(page){
   };
   const reason=()=>page.locator('[data-neis-control] .dock').evaluateAll(nodes=>nodes.map(n=>n.dataset.reason).filter(Boolean)[0]??null);
   const api={
-    prepareReuse:()=>command('recycle'),canRetire:()=>command('retire'),expireRead:()=>command('expire'),
+    portalReload:()=>command('portalReload'),prepareReuse:()=>command('recycle'),canRetire:()=>command('retire'),expireRead:()=>command('expire'),
     startTask:()=>command('startTask'),finishTask:()=>command('finishTask'),
     state:()=>command('state'),reason,attention:()=>command('attention'),begin:()=>requireBusy('begin'),beforeStep:()=>requireBusy('state'),
     end:()=>command('end'),pause:()=>command('pause'),resume:()=>command('resume')

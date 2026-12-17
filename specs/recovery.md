@@ -31,3 +31,5 @@
 
 
 새 설치 시 전용 Edge가 시작되기 전에 등록·서명을 확인해 에듀파인 WXSClient만 자동 허용한다. 이전 설치에서 허용을 요청하면 `./scripts/setup-neis.ps1 -WxsProtocol Auto`로 다음 시작에 적용한다. 철회는 창을 닫은 상태에서 `-WxsProtocol Forget`. 기기 접근 권한과 별개다. WXS_VIEWER_NOT_READY이면 기존 창·등록·서명을 먼저 확인한다.
+
+전용 Edge는 마지막 탭 종료까지 유지한다. mainClosed는 나이스 메인 탭이 없다는 뜻이다. 배정된 탭은 계속 사용하고 새 메인은 필요할 때만 연다. PORTAL_HOME_CLOSED 또는 PORTAL_LOGIN_EXPIRED는 로그인 허용 범위에서 portal --input=-에 `{"op":"restoreLogin"}`을 한 번 보낸다. 같은 전용 세션에서 닫혔거나 만료된 포털 홈만 복구한다. SESSION_BUSY·직접 조작·이전 실행기면 기존 창과 미저장 작업을 보존한다. 성공 후 실패한 조회만 재개하고 변경은 현재 상태부터 대조한다.

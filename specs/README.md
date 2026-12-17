@@ -25,7 +25,7 @@
 ## 이음톡
 
 이음은 발송 요청도 검토할 초안까지만 준비하고 실제 전송은 사용자가 한다. 전송 단추를 실행하거나 별도 발송 경로를 만들지 않는다.
-- 개인·단체 쪽지는 title, content, 선택 사항인 attachments(경로 배열)를 JSON으로 scripts/eum-draft.ps1 -School 소속학교 -Name 이름1,이름2 에 전달한다. 기관 탭 명단과 수신자 전원을 대조한다. 인용 문구는 -OriginalText로 비교한다. 선택된 파일은 사용자가 첨부 목록에서 확인한다.
-- 기본 폴더는 내PC 쪽지함이다. scripts/eum-pc.ps1 recv 또는 send로 이동한다. 답장은 scripts/eum-reply.ps1 -School 소속학교 -Name 발신인 -Subject 원제목으로 대조하고 답장창에서 -ContinueReply -Content 내용으로 이어간다. 내그룹은 scripts/eum-group.ps1 -Group 그룹명 -OpenDraft로 명단을 확인한다.
+- 개인·단체 쪽지는 title, content, 선택 사항인 attachments(경로 배열)를 JSON으로 scripts/eum-draft.ps1 -School 소속학교 -Name 이름1,이름2 에 전달한다. 기관 탭 명단과 수신자 전원을 대조한다. 인용 문구는 -OriginalText로 비교한다. 파일 선택 후 작성창 목록까지 대조한다. attachmentStatus가 unverified이면 재첨부하지 말고 발송 전 확인할 파일을 알린다.
+- 기본 폴더는 내PC 쪽지함이다. scripts/eum-pc.ps1 recv 또는 send로 이동한다. 답장은 기관 검색 없이 받은 원문의 발신인·제목으로 `scripts/eum-reply.ps1 -Name 발신인 -Subject 원제목 -Content 답장` 한 번. 동명·동제목은 -ReceivedAt 'yyyy-MM-dd HH:mm:ss', 첨부는 -Attachment 경로1,경로2. 원문 포함은 예로 유지하고 위에만 작성한다. 내그룹은 scripts/eum-group.ps1 -Group 그룹명 -OpenDraft로 명단을 확인한다.
 - 초안은 화면에 남긴다. 닫기 요청 시 같은 JSON과 -DraftWindow 창번호 -Discard로 해당 개별 초안만 닫고 저장 안내는 아니오로 처리한다. 다른 세션의 창과 사용자 입력은 보존한다.
 - 기존 발송 건은 scripts/eum-recall.ps1 -Subject 제목 -Name 이름 -SentAt 'yyyy-MM-dd HH:mm:ss'로 일반 보낸함을 조회한다. 사용자가 회수를 명시한 경우에만 -Recall을 한 번 사용한다. 내PC에 남은 사본으로 성공 여부를 판단하지 않는다.

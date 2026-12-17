@@ -59,15 +59,23 @@ function send(file,command,input){
   });
 }
 function controller(session,control,config){
-  let main=session.main&&pageController(session,control,config),connecting;
+  let main,connecting;
+  function bindMain(page,guard){
+    if(page.isClosed())fail('SESSION_NOT_READY');
+    control=guard;
+    main=pageController(session,guard,config);
+    page.once('close',()=>{
+      if(session.main===page){session.main=null;main=null;}
+    });
+  }
+  if(session.main)bindMain(session.main,control);
   async function ensureMain(){
     const page=await session.openNeis();
     const guard=await require('./takeover.cjs').installTakeover(page);
     await require('../scripts/track-navigation.cjs').track(page,config.root,config.runId).initialize();
-    main=pageController(session,guard,config);
-    page.once('close',()=>{main=null;});
+    bindMain(page,guard);
   }
-  const lanes=new Map(), idle=new Map(), opening=new Set(), services=new Set();
+  const lanes=new Map(), idle=new Map(), opening=new Set(), services=new Set(),readers=new Set();
   let created=0,reused=0,retired=0,closed=0,reclaimed=0;
   const expired=new Set();
   const readyPanels=new WeakMap();
@@ -110,7 +118,7 @@ function controller(session,control,config){
     idle.delete(old);
     const state=await owner.canRetire?.();
     if(temporary(state))defer(old,owner);
-    if(state==='idle'&&available(old)){
+    if(state==='idle'&&available(old)&&session.context.pages().some(p=>p!==old&&!p.isClosed())){
       await old.close().catch(()=>{});
       if(old.isClosed())retired++;
       else defer(old,owner);
@@ -136,28 +144,55 @@ function controller(session,control,config){
     },delay);
     timer.unref();
   }
-  return async (command,input,disconnected=()=>false)=>{
+  const eduPages=()=>session.context.pages().filter(p=>!p.isClosed?.()&&p.url().startsWith('https://klef.gwe.go.kr/'));
+  return async function dispatch(command,input,disconnected=()=>false){
+    if(command==='edufine'&&input?.pages!==undefined){
+      const {pages,...base}=require('../scripts/portal-actions.cjs').validate(input);
+      if(!eduPages().length)fail('EDUFINE_NOT_OPEN');
+      const results=await Promise.all(pages.map(async page=>{
+        try{return {page,...await dispatch(command,{...base,page},disconnected)};}
+        catch(e){return {page,...errorResult(e)};}
+      }));
+      return {ok:results.every(r=>r.ok),needsInspection:results.some(r=>!r.ok||r.needsInspection),results};
+    }
+    const exclusiveRestore=command==='portal'&&input?.op==='restoreLogin';
+    if(services.has('login')&&command!=='status')fail('SESSION_BUSY');
+    if(exclusiveRestore&&(opening.size||connecting||[...lanes.values()].some(l=>l.running||l.edited||l.filter)))fail('SESSION_BUSY');
     if(command==='portal'||command==='edufine'){
       const start=performance.now();
-      // Starting Edufine uses the portal page too. Existing pages have distinct locks.
-      const launch=command==='edufine'&&!session.context.pages().some(p=>p.url().startsWith('https://klef.gwe.go.kr/'));
-      const locks=launch?['portal','edufine']:[command];
-      if(locks.some(k=>services.has(k)))fail('SESSION_BUSY');
-      locks.forEach(k=>services.add(k));
+      // Pin independent reads by page identity before the first await. Navigation,
+      // SSO and native windows still require exclusive service access.
+      const edu=command==='edufine';
+      const pages=edu?eduPages():[];
+      const read=edu&&pages.length>0&&!input.hold&&Number.isSafeInteger(input.page)&&
+        ['inspect','rows','menus','budget','bulk','brief','delta'].includes(input.op);
+      const pinned=read?pages[input.page]:null;
+      if(read&&!pinned)fail('PORTAL_PAGE_REQUIRED');
+      const locks=exclusiveRestore?['login','portal','edufine']:edu&&!pages.length?['portal','edufine']:[command];
+      if(locks.some(k=>services.has(k))||((edu||exclusiveRestore)&&(read?readers.has(pinned):readers.size)))fail('SESSION_BUSY');
+      if(read)readers.add(pinned);
+      else locks.forEach(k=>services.add(k));
       try{
+        if(exclusiveRestore&&session.main&&await control.state()!=='idle')fail('PORTAL_WORK_ACTIVE');
         const file=require.resolve('../scripts/portal-actions.cjs');
         unloadAdapter(file);
-        const result=await require(file).run(session,command,input,{outputDir:config.outputDir,disconnected});
+        const result=await require(file).run(session,command,input,{outputDir:config.outputDir,disconnected,pinned,exclusiveRestore});
         return {...result,elapsedMs:Math.round(performance.now()-start)};
-      }finally{locks.forEach(k=>services.delete(k));}
+      }finally{
+        if(read)readers.delete(pinned);
+        else locks.forEach(k=>services.delete(k));
+      }
     }
     if(command==='status')return {...(main?await main(command,input,disconnected):
-      {ok:true,connected:true,state:await control.state(),portalOnly:true}),
+      {ok:true,connected:true,state:session.portal&&!session.portal.isClosed()
+        ?await (await require('./takeover.cjs').installTakeover(session.portal)).state():'idle',
+        portalOnly:!!session.portal&&!session.portal.isClosed(),mainClosed:true}),
       tabs:{open:created-closed,assigned:lanes.size,opening:opening.size,idle:idle.size,pending:pending.size,created,reused,retired,reclaimed,panelHits}};
     if(command==='connect')return {ok:true,connected:true,reused:true};
     const tab=command==='tab'?validateTab(input):null;
     // The launcher can be closed while an isolated task is still open.
     if(!main&&!(tab&&lanes.has(tab.id))){
+      if(services.has('portal'))fail('SESSION_BUSY');
       if(!['tab','show-main','act'].includes(command))fail('SESSION_NOT_READY');
       if(tab&&!['open','start'].includes(tab.action)&&!tab.auto)fail('TAB_NOT_OPEN');
       if(disconnected())fail('SESSION_CONNECTION_LOST');

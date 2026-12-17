@@ -39,7 +39,18 @@ function review(x){
     if(reopened?.mode!==mode||reopened?.recipient!==recipient)issues.push('SAVED_ROUTE_MISMATCH');
     if(reopened?.autoSend!==x.autoSend)issues.push('SAVED_AUTO_SEND_MISMATCH');
   }
+  const reopenedSettingsMatch=reopened===undefined?null:!issues.length;
+  // The pre-save picker cannot prove which files survived a save or rewrite.
+  let reopenedFilesMatch=null;
+  if(reopened!==undefined){
+    if(issues.includes('DRAFT_IDENTITY_UNVERIFIED')||!Array.isArray(reopened?.files))issues.push('SAVED_FILES_UNVERIFIED');
+    else{
+      reopenedFilesMatch=Array.isArray(x.expectedFiles)&&reopened.files.every(valid)&&
+        JSON.stringify(reopened.files)===JSON.stringify(x.expectedFiles);
+      if(!reopenedFilesMatch)issues.push('SAVED_FILES_MISMATCH');
+    }
+  }
   return {ok:true,recipient,mode,issues:[...new Set(issues)],matched:!issues.length,
-    autoSendRequested:x.autoSend,reopenedSettingsMatch:reopened===undefined?null:!issues.length};
+    autoSendRequested:x.autoSend,reopenedSettingsMatch,reopenedFilesMatch};
 }
 module.exports={review};

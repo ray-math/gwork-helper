@@ -2,7 +2,7 @@
 const {fork}=require('node:child_process');
 
 // The caller owns only the initial handshake. The dedicated host owns Edge,
-// the authenticated local pipe and the queue lease until the main window closes.
+// the authenticated local pipe and the queue lease until the last dedicated page closes.
 async function launch(command='show-main'){
   // Only a failed OS spawn is safe to retry. Once a host exists it may have
   // submitted a certificate, even if the startup reply never reaches us.

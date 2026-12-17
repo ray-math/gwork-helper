@@ -111,7 +111,7 @@ function manage(root,op,stage,local=process.env.LOCALAPPDATA){
     const dir=safe(local,'gwork-helper/private/edge-'+id);
     fs.rmSync(dir,{recursive:true,force:true});
   }
-  for(const dir of ['learning','forms','wxs-controls']){
+  for(const dir of ['learning','forms','wxs-controls','action-permissions']){
     const folder=priv(dir);
     if(fs.existsSync(folder))for(const k of fs.readdirSync(folder))if(dir==='wxs-controls'?/^(?:Link|AutoSend)-[\w-]+\.txt$/.test(k):/^[\w.-]+\.json$/.test(k))fs.unlinkSync(priv(dir+'/'+k));
   }

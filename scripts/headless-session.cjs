@@ -171,6 +171,34 @@ async function enterNeis(context,source){
   return main;
 }
 
+async function reopenPortal(session,authenticate,disconnected){
+  const {context}=session;
+  const anchor=context.pages().find(p=>!p.isClosed());
+  if(!anchor)fail('SESSION_CLOSED');
+  const page=await backgroundPage(context,anchor);
+  const home=PORTAL+'/bpm_man_mn00_001.do';
+  const check=async()=>{
+    if(disconnected()||!session.portal.isClosed()||page.isClosed())fail('VIEW_CHANGED');
+  };
+  try{
+    await page.goto(home,{waitUntil:'domcontentloaded',timeout:12000});
+    await check();
+    const url=new URL(page.url());
+    if(url.origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
+    const expired=url.pathname.startsWith('/bpm_lgn_')||
+      await page.getByRole('dialog').filter({hasText:/정보보호를 위해 업무포털을 로그아웃하였습니다/}).isVisible();
+    if(expired)await authenticate(page,check);
+    await check();
+    if(page.url().split('#')[0]!==home)fail('PORTAL_HOME_UNAVAILABLE');
+    await page.locator('a.menuBtn').filter({hasText:/^나이스$/}).first().waitFor({state:'visible',timeout:6000});
+    await require('../services/portal/session.cjs').checkPortalLogin(page);
+    await check();
+    session.portal=page;
+  }finally{
+    if(session.portal!==page&&!page.isClosed()&&page.url().split('#')[0]===home)await page.close().catch(()=>{});
+  }
+}
+
 async function openMainDisplaySession({portalOnly=false}={}){
   let context,profileDir;
   const timings={},started=Date.now();let browser,portal,owner,secret='',phase='launch',authAttempted=false,secretRead=false,observedOrigin,observedPath,localNetworkAccessGranted=false;
@@ -213,55 +241,59 @@ async function openMainDisplaySession({portalOnly=false}={}){
     portal=await createMinimizedPage(browser,context,!!profileDir);
     await setWindowState(context,portal,'minimized');
     if(profileDir)await require('./portal-actions.cjs').quietDownloads({context,portal});
-    mark('portal');
-    await portal.goto(PORTAL+'/bpm_lgn_lg00_001.do',{waitUntil:'domcontentloaded',timeout:15000});
-    let portalUrl=new URL(portal.url());
-    if(portalUrl.origin==='https://idp1-gwe.neis.go.kr:9443'&&['/Login_Server/validation.jsp','/Login_Server/generateFP.jsp'].includes(portalUrl.pathname)){
-      observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
-      await portal.waitForURL(u=>u.origin===PORTAL,{timeout:8000});
-      portalUrl=new URL(portal.url());
+    async function authenticate(portal,checkpoint=async()=>{}){
+      try{
+        mark('portal');
+        await portal.goto(PORTAL+'/bpm_lgn_lg00_001.do',{waitUntil:'domcontentloaded',timeout:15000});
+        async function verifyOrigin(){
+          let portalUrl=new URL(portal.url());
+          if(portalUrl.origin==='https://idp1-gwe.neis.go.kr:9443'&&['/Login_Server/validation.jsp','/Login_Server/generateFP.jsp'].includes(portalUrl.pathname)){
+            observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
+            await portal.waitForURL(u=>u.origin===PORTAL,{timeout:8000});
+            portalUrl=new URL(portal.url());
+          }
+          observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
+          if(portalUrl.origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
+        }
+        await verifyOrigin();
+        const neisLink=()=>portal.locator('a.menuBtn').filter({hasText:/^나이스$/});
+        if(await neisLink().count()!==1){
+          mark('certificate');const modal=visible(portal.locator('#kc_dialog_default'));
+          if(await modal.count()!==1){
+            mark('portal-ready-wait');
+            await require('./portal-login.cjs').preparePortalLogin(portal,{clickLogin:true});
+            mark('certificate-modal-wait');
+            await modal.waitFor({state:'visible',timeout:8000});
+          }
+          const disk=visible(portal.locator('#kc_cert_position .kc-cert-hdk button'));
+          if(await disk.count()===1){mark('certificate-disk-click');await disk.click({timeout:3000});}
+          mark('certificate-row-wait');
+          const row=await certificateRow(portal,owner,profile.certificate);
+          mark('certificate-row-click');
+          await row.click({timeout:3000});
+          mark('certificate-password-ready');
+          const field=visible(portal.locator('#kc_content_default input[name="certPassword"]'));
+          await one(field,'CERT_PASSWORD_INPUT_BLOCKED');
+          if(await field.getAttribute('type')!=='password'||!await field.isEditable())fail('CERT_PASSWORD_INPUT_BLOCKED');
+          const confirm=await one(visible(portal.locator('#kc_dialog_default .kc-buttons-layout button.kc-btn-blue')),'CERT_CONFIRM_NOT_UNIQUE');
+          await checkpoint();
+          await verifyOrigin();
+          mark('password');
+          secret=repo('./scripts/login-secret.cjs').readSecret();
+          secretRead=true;
+          if(typeof secret!=='string'||!secret.length||secret.length>50)fail('LOGIN_SECRET_INVALID');
+          await field.fill('',{timeout:2000});
+          await field.pressSequentially(secret,{timeout:7000});
+          if(await field.inputValue()!==secret)fail('CERT_PASSWORD_INPUT_BLOCKED');
+          await checkpoint();
+          if(new URL(portal.url()).origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
+          secret='';mark('authentication');authAttempted=true;
+          await confirm.click({timeout:4000});
+          await neisLink().waitFor({state:'visible',timeout:15000});
+        }
+      }finally{secret='';}
     }
-    observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
-    if(portalUrl.origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
-    const neisLink=()=>portal.locator('a.menuBtn').filter({hasText:/^나이스$/});
-    if(await neisLink().count()!==1){
-      mark('certificate');const modal=visible(portal.locator('#kc_dialog_default'));
-      if(await modal.count()!==1){
-        mark('portal-ready-wait');
-        await require('./portal-login.cjs').preparePortalLogin(portal,{clickLogin:true});
-        mark('certificate-modal-wait');
-        await modal.waitFor({state:'visible',timeout:8000});
-      }
-      const disk=visible(portal.locator('#kc_cert_position .kc-cert-hdk button'));
-      if(await disk.count()===1){mark('certificate-disk-click');await disk.click({timeout:3000});}
-      mark('certificate-row-wait');
-      const row=await certificateRow(portal,owner,profile.certificate);
-      mark('certificate-row-click');
-      await row.click({timeout:3000});
-      mark('certificate-password-ready');
-      const field=visible(portal.locator('#kc_content_default input[name="certPassword"]'));
-      await one(field,'CERT_PASSWORD_INPUT_BLOCKED');
-      if(await field.getAttribute('type')!=='password'||!await field.isEditable())fail('CERT_PASSWORD_INPUT_BLOCKED');
-      const confirm=await one(visible(portal.locator('#kc_dialog_default .kc-buttons-layout button.kc-btn-blue')),'CERT_CONFIRM_NOT_UNIQUE');
-      let portalUrl=new URL(portal.url());
-    if(portalUrl.origin==='https://idp1-gwe.neis.go.kr:9443'&&['/Login_Server/validation.jsp','/Login_Server/generateFP.jsp'].includes(portalUrl.pathname)){
-      observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
-      await portal.waitForURL(u=>u.origin===PORTAL,{timeout:8000});
-      portalUrl=new URL(portal.url());
-    }
-    observedOrigin=portalUrl.origin;observedPath=portalUrl.pathname;
-    if(portalUrl.origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
-      mark('password');
-      secret=repo('./scripts/login-secret.cjs').readSecret();
-      secretRead=true;
-      if(typeof secret!=='string'||!secret.length||secret.length>50)fail('LOGIN_SECRET_INVALID');
-      await field.fill('',{timeout:2000});
-      await field.pressSequentially(secret,{timeout:7000});
-      if(await field.inputValue()!==secret)fail('CERT_PASSWORD_INPUT_BLOCKED');
-      secret='';mark('authentication');authAttempted=true;
-      await confirm.click({timeout:4000});
-      await neisLink().waitFor({state:'visible',timeout:15000});
-    }
+    await authenticate(portal);
     timings.loginMs=Date.now()-started;
     mark(portalOnly?'portal-ready':'neis-link');
     if(portalOnly&&portal.url().split('#')[0]!==PORTAL+'/bpm_man_mn00_001.do'){
@@ -272,12 +304,28 @@ async function openMainDisplaySession({portalOnly=false}={}){
     timings.entryMs=Date.now()-started;
     return {
       browser,context,main,portal,timings,authAttempted,secretRead,localNetworkAccessGranted,close:closeBrowser,
+      reopenPortal(disconnected){return reopenPortal(this,authenticate,disconnected);},
+      async restorePortal(checkpoint){
+        const temp=await backgroundPage(context,this.portal);
+        try{
+          await authenticate(temp,checkpoint);
+          if(new URL(temp.url()).origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
+          await require('../services/portal/session.cjs').checkPortalLogin(temp);
+        }finally{
+          if(!temp.isClosed()&&(temp.url().startsWith('about:blank#')||new URL(temp.url()).origin===PORTAL))
+            await temp.close().catch(()=>{});
+        }
+      },
       taskPage(){return backgroundPage(context,this.main);},
       async openNeis(){
-        const source=await backgroundPage(context,this.portal,true);
+        // A surviving task page supplies only the browser context, never a navigation target.
+        const anchor=[this.portal,...context.pages()].find(p=>p&&!p.isClosed());
+        if(!anchor)fail('SESSION_CLOSED');
+        const source=await backgroundPage(context,anchor,true);
         try{
           await source.goto(PORTAL+'/bpm_man_mn00_001.do',{waitUntil:'domcontentloaded',timeout:12000});
-          if(new URL(source.url()).origin!==PORTAL)fail('SESSION_EXPIRED');
+          if(new URL(source.url()).origin!==PORTAL||new URL(source.url()).pathname.startsWith('/bpm_lgn_'))fail('PORTAL_LOGIN_EXPIRED');
+          await require('../services/portal/session.cjs').checkPortalLogin(source);
           await source.locator('a.menuBtn').filter({hasText:/^나이스$/}).first().waitFor({state:'visible',timeout:6000});
           this.main=await enterNeis(context,source);
           return this.main;
@@ -303,7 +351,7 @@ async function openMainDisplaySession({portalOnly=false}={}){
   }finally{secret='';}
 }
 
-module.exports={openMainDisplaySession,grantKlefLoopback,createMinimizedPage,backgroundPage,enterNeis,certificateRow,startupErrorCode};
+module.exports={reopenPortal,openMainDisplaySession,grantKlefLoopback,createMinimizedPage,backgroundPage,enterNeis,certificateRow,startupErrorCode};
 
 // Only the setup command verifies the registered handler and checks for a running Edge.
 async function autoWxs(profile,execFile=require('node:child_process').execFile){

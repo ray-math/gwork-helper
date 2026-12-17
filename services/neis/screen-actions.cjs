@@ -33,10 +33,15 @@ const menuOnly = (role,text)=>(navigation.includes(role)||role==='button')&&
   !/취소|전송|발송|요청|제출|처리|저장|삭제|실행/.test(text);
 const unsafe=(role,text)=>/(회수|취소|확인)(하기)?$/.test(text)||
   (forbidden.test(text)&&!report.test(text)&&!menuOnly(role,text));
-function guardLabel(name,op,role,modify) {
+const permission=require('../../scripts/action-permission.cjs');
+function guardLabel(name,op,role,modify,step) {
   const text=caption(name);
   if(protectedField.test(text)) fail('ACTION_PROTECTED');
   if(!['click','pdf'].includes(op)) return;
+  if(modify&&step&&permission.eligible(step)){
+    permission.requireGrant(step);
+    return;
+  }
   if(unsafe(role,text))fail('ACTION_FORBIDDEN');
   if(op==='pdf') { if(!pdfLabel.test(text))fail('ACTION_PDF_REQUIRED');return; }
   if(/^[가-힣]{0,12}(명령서|증명서|확인서|신청서)(출력|미리보기)$/.test(text)||basic.test(text)||report.test(text)||menuOnly(role,text)||/^(?:첫|마지막|이전|다음|\d+)페이지(?:범위)?$/.test(text))return;
@@ -129,7 +134,7 @@ function validateActions(input){
     if(op==='inspect'||op==='rows'){if(role!==undefined||name!==undefined||value!==undefined)fail('ACTION_INVALID');continue;}
     const auto=role===undefined&&(op==='read'||(op==='click'&&!input.modify));
     if(!label(name)||(!actions[op].includes(role)&&!auto))fail('ACTION_TARGET_INVALID');
-    guardLabel(name,op,role??'link',input.modify);
+    guardLabel(name,op,role??'link',input.modify,step);
     if(['fill','digits','select','check'].includes(op)&&!input.modify)fail('ACTION_MODIFY_REQUIRED');
     if(op==='digits'&&(typeof value!=='string'||!/^\d{1,16}$/.test(value)))fail('ACTION_VALUE_INVALID');
     if(op==='check'||(op==='assert'&&['checkbox','radio'].includes(role))){
@@ -151,9 +156,13 @@ function named(scope,role,name){
 }
 const official = url=>{if(new URL(url).origin!==origin)fail('ACTION_ORIGIN_INVALID');};
 async function unique(target,scope,name){
-  await target.first().waitFor({state:'visible',...options}).catch(()=>fail('ACTION_NOT_FOUND'));
-  const count=await target.count();
-  if(!count)fail('ACTION_NOT_FOUND');
+  // Callers already filter visible nodes. Wait only when none are ready.
+  let count=await target.count();
+  if(!count){
+    await target.first().waitFor({state:'visible',...options}).catch(()=>fail('ACTION_NOT_FOUND'));
+    count=await target.count();
+    if(!count)fail('ACTION_NOT_FOUND');
+  }
   if(count>1){
     // A button and its presentation-only nested anchor can share a label.
     if(scope&&count===2&&await target.evaluateAll(([a,b])=>
@@ -187,7 +196,7 @@ async function scopeFor(page,{op,within,row}){
     scope=await unique(visible(page.getByRole('grid',filter).or(page.getByRole('table',filter))));
   }else if(within){
     const root=named(page,within.role,within.name);
-    scope=op==='read'&&within.role==='tabpanel'&&await root.count()===1?root:await unique(root);
+    scope=await unique(root);
   }
   if(row){
     let rows=visible(scope.getByRole('row'));
@@ -535,13 +544,16 @@ async function execute(page,input,{outputDir,beforeStep}={}){
           guardLabel(name,op,check.role,modify);
           target=target.and(named(scope,check.role,name));
         }
+        const permitted=modify&&permission.eligible(step);
+        if(permitted&&(check.role!==role||![check.aria,check.text].some(t=>t&&caption(t)===caption(name))))fail('ACTION_LABEL_MISMATCH');
         const viewer=op==='click'&&name==='조회'&&(role??check.role)==='button'&&
           check.text?.trim()==='조회'&&check.aria?.trim()==='조회'&&check.title==='외부 뷰어 실행(새 창)'&&!check.submit;
         for(const text of [viewer?'':check.title,check.text,check.aria].filter(Boolean)){
-          if(protectedField.test(compact(text))||unsafe(role??check.role,caption(text)))fail('ACTION_FORBIDDEN');
+          if(permitted&&caption(text)!==caption(name))fail('ACTION_LABEL_MISMATCH');
+          if(protectedField.test(compact(text))||(!permitted&&unsafe(role??check.role,caption(text))))fail('ACTION_FORBIDDEN');
           if(editing.test(caption(text))&&caption(text)!==caption(name))fail('ACTION_LABEL_MISMATCH');
         }
-        if(check.submit&&!basic.test(caption(name))&&!report.test(caption(name))&&!editing.test(caption(name)))fail('ACTION_FORBIDDEN');
+        if(check.submit&&!permitted&&!basic.test(caption(name))&&!report.test(caption(name))&&!editing.test(caption(name)))fail('ACTION_FORBIDDEN');
         if(op==='pdf')result=await savePdf(page,target,outputDir);
         else {
           if(editing.test(caption(name)))changeAttempted=true;
@@ -553,7 +565,10 @@ async function execute(page,input,{outputDir,beforeStep}={}){
               await grid.evaluateHandle(watchRows,button,options);}
             finally{await button.dispose();}
           }
-          await withTarget(page,target,()=>target.click(options));
+          await withTarget(page,target,()=>{
+            if(permitted){permission.requireGrant(step,true);changeAttempted=true;}
+            return target.click(options);
+          });
         }
       }else{
         changeAttempted=true;

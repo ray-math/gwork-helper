@@ -62,6 +62,40 @@ async function waitForSession(probe=active,limit=45000){
     }
   }
 }
+// A portal logout may close its own page. Only the last dedicated page
+// owns the lifetime of the host. Allow a replacement popup to arrive.
+function waitForLastPage({browser,context}){
+  return new Promise(resolve=>{
+    let timer,done=false;
+    function finish(){
+      if(done)return;
+      done=true;
+      clearTimeout(timer);
+      browser.off('disconnected',finish);
+      context.off('close',finish);
+      context.off('page',watch);
+      resolve();
+    }
+    function check(){
+      if(done||context.pages().some(p=>!p.isClosed()))return;
+      clearTimeout(timer);
+      timer=setTimeout(()=>{
+        if(!context.pages().some(p=>!p.isClosed()))finish();
+      },400);
+    }
+    function watch(page){
+      clearTimeout(timer);
+      if(page.isClosed())check();
+      else page.once('close',check);
+    }
+    browser.once('disconnected',finish);
+    context.once('close',finish);
+    context.on('page',watch);
+    context.pages().forEach(watch);
+    if(!browser.isConnected())finish();
+    else check();
+  });
+}
 async function host(ready,command){
   if(!hasLocalPermission())fail('SETUP_REQUIRED');
   const transport='independent-headless';
@@ -72,13 +106,7 @@ async function host(ready,command){
     const outputDir=createPrivateRunDirectory(runId);
     session=await require('./headless-session.cjs').openMainDisplaySession({portalOnly:command==='show-portal'});
     const {main,browser}=session;
-    const closed=new Promise(resolve=>{
-      (main||session.portal).once('close',()=>{
-        if(!main&&session.main&&!session.main.isClosed())session.main.once('close',resolve);
-        else resolve();
-      });
-      browser.once('disconnected',resolve);
-    });
+    const closed=waitForLastPage(session);
     const control=await require('./takeover.cjs').installTakeover(main||session.portal);
     if(command==='show-portal'){
       const shown=await require('./portal-actions.cjs').showHome(session);
@@ -86,7 +114,7 @@ async function host(ready,command){
     }else if(command==='show-main')await session.showMain();
     if(main)await require('./track-navigation.cjs').track(main,ROOT,runId).initialize();
     stop=await listen(endpoint(lease.owner.id),controller(session,control,{root:ROOT,runId,outputDir}));
-    if((main||session.portal).isClosed()||!browser.isConnected())fail('SESSION_CLOSED');
+    if(!session.context.pages().length||!browser.isConnected())fail('SESSION_CLOSED');
     const shell=path.join(__dirname,'gwork-shell.ps1');
     if(fs.existsSync(shell)){
       const {context}=session,windows=new Set();
@@ -413,9 +441,16 @@ async function cli(args,ready){
 }
 // Normal replies stay compact. Never replay uncertain changes.
 function guide(r,command,args=[]){
+  if(r?.ok&&typeof r.saved==='boolean'&&['lookup','finish','tab'].includes(command))
+    r={...r,savedScope:'navigationOnly'};
   if(!r||Array.isArray(r)||r.ok&&!r.needsInspection||r.next)return r;
   const suggest=(next,hint)=>({...r,next,hint:r.hint||hint});
   const codes=[r.code,r.neis?.code,r.portal?.code,r.edufine?.code,...(Array.isArray(r.results)?r.results.map(x=>x?.code):[])];
+  if(codes.includes('PORTAL_HOME_CLOSED'))return suggest('login','포털 홈만 닫혔다. 로그인 허용 범위에서 portal --input=-에 {"op":"restoreLogin"}을 한 번 보내고 작업 탭은 유지한다.');
+  if(codes.includes('PORTAL_LOGIN_EXPIRED'))return suggest('login','업무포털 자동 로그아웃. 로그인 허용 범위에서 portal --input=-에 {"op":"restoreLogin"}을 한 번 보내고 실패한 조회만 재개한다. 기존 창은 닫지 않는다.');
+  if(codes.includes('HOST_UPDATE_REQUIRED'))return suggest('status','현재 실행기는 이전 버전이다. 열린 작업을 보존하고 다음 전용 창 시작 때 적용한다.');
+  if(command==='edufine'&&Array.isArray(r.results))return suggest('inspect','성공한 탭의 결과를 보존하고 실패·미확인 탭만 현재 위치를 대조한다.');
+  if(codes.includes('PORTAL_LINK_OBSCURED'))return suggest('inspect','포털에서 K-에듀파인 메뉴를 가린 안내를 확인한다.');
   if(['batch','multi'].includes(command)){
     const active=(r.results??[r.neis]).find(x=>x?.id&&x.needsInspection);
     if(active)return suggest('inspect','열린 나이스 탭에서 act --input=-의 inspect로 메뉴·조건·표를 확인한다. 직접 조작 중인 다른 탭은 그대로 둔다.');
@@ -423,6 +458,8 @@ function guide(r,command,args=[]){
       return suggest('lookup','직접 조작 탭은 건드리지 않고 나머지 실패 항목만 개별 조회한다.');
   }
   if(r.state==='paused'||codes.includes('MANUAL_CONTROL'))return suggest('handoff','직접 조작 탭만 양보한다. 재위임 후 해당 서비스의 제어 상태를 확인한다.');
+  if(r.code==='ACTION_PERMISSION_REQUIRED'||r.code==='ACTION_PERMISSION_SCOPE_REQUIRED')
+    return suggest('permission','실행 전입니다. 대상 탭·버튼·행과 요청 범위를 대조하고 specs/actions.md의 일회 또는 계속 허용 절차를 사용하세요. 허용한 범위는 다시 묻지 않습니다.');
   if(r.code==='SESSION_BUSY')return suggest('wait','같은 탭에서 다른 작업이 진행 중이다. 인계를 요청하지 않고 해당 작업 종료 후 상태를 확인한다.');
   if(r.code==='ACTION_REFRESH_UNVERIFIED')return suggest('inspect','조회 전송 후 갱신 미확인. 재클릭 전에 같은 탭에서 조건·표와 결과 건수를 대조한다. 머리글만으로 0건을 단정하지 않는다.');
   if(r.code==='HOST_PERMISSION_REQUIRED')return suggest('host','전송 전이면 호스트에서 같은 명령을 한 번만 실행한다.');
@@ -473,4 +510,4 @@ cli(process.argv.slice(2)).catch(e=>({
   if(result.ok===false)process.exitCode=1;
 });
 }
-module.exports={guide,cli,waitForSession,taskInput,lookup,lookupSession};
+module.exports={waitForLastPage,guide,cli,waitForSession,taskInput,lookup,lookupSession};

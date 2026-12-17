@@ -53,12 +53,13 @@ function validate(input){
   return input;
 }
 const {allowed,unique,openService,origins}=require('../portal/session.cjs');
-async function run(session,command,raw,{outputDir,control,disconnected=()=>false}){
+async function run(session,command,raw,{outputDir,control,disconnected=()=>false,pinned}){
   const hold=raw?.hold===true;
   if(hold){raw={...raw};delete raw.hold;}
   const input=validate(raw),origin=origins[command];
   if(['budget','brief','bulk','delta','sources','readFiles'].includes(input.op)&&(command!=='edufine'||!session.context.pages().some(p=>allowed(p,origin))))fail('EDUFINE_NOT_OPEN');
   const page=await openService(session,command,input.page);
+  if(pinned&&pinned!==page)fail('PORTAL_PAGE_CHANGED');
   const guard=await installTakeover(page);
   if(input.op==='controlStatus')return {ok:true,
     device:command==='edufine'?await page.evaluate(()=>Promise.all(['loopback-network','local-network'].map(async name=>{
@@ -86,6 +87,7 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
     };
     await check();
 
+    if(command==='portal'&&input.op!=='inspect')await require('../portal/session.cjs').checkPortalLogin(page);
     if(await frame.locator('input[type=password]:visible').count())fail('SESSION_EXPIRED');
     const args={page,frame,origin,input,outputDir,check};
     const result=input.op==='lookup'?await require('../portal/lookup.cjs').run({...args,frames,activeFrame,perform}):
@@ -94,6 +96,8 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
       input.op==='menus'?await require('../portal/menus.cjs').run(args):
       input.op==='budget'?await require('./budget.cjs').run(args):await perform(args);
     await check();
+    if(pinned&&(!allowed(page,origin)||session.context.pages().filter(p=>allowed(p,origin))[input.page]!==page))
+      fail('PORTAL_PAGE_CHANGED');
     keep=hold;
     return {ok:true,frames:frames.length,...result};
   }finally{await guard.end();if(!keep)await guard.finishTask();}

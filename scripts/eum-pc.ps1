@@ -1,4 +1,4 @@
-﻿param([ValidateSet('recv','send')]$Folder='recv',[switch]$General)
+﻿param([ValidateSet('recv','send')]$Folder='recv',[switch]$General,[switch]$PassList)
 $ErrorActionPreference='Stop'
 $eumGate=[Threading.Mutex]::new($false,'Local\GworkPersonal.Eum.UI')
 $hasGate=$false
@@ -69,8 +69,11 @@ if(!$box.Count -and !($wins|Where-Object {$_.Current.ClassName -match '32768|msg
 }
 if($box.Count -ne 1){throw 'OPEN_EUM_BOX'}
 if($wins|Where-Object {$_.Current.ClassName -in '#32768','TFM_ucw_msgbox.UnicodeClass'}){throw 'EUM_DIALOG_ACTIVE'}
-function Visible-EumNodes {$box[0].FindAll($ts::Descendants,[Windows.Automation.Condition]::TrueCondition)|Where-Object {!$_.Current.IsOffscreen}}
-$tree=@(Visible-EumNodes|Where-Object {$_.Current.ClassName -eq 'TOnUniTntTreeview.UnicodeClass'})
+function Visible-EumNodes($class){
+ $filter=[Windows.Automation.PropertyCondition]::new($ae::ClassNameProperty,$class)
+ $box[0].FindAll($ts::Descendants,$filter)|Where-Object {!$_.Current.IsOffscreen}
+}
+$tree=@(Visible-EumNodes 'TOnUniTntTreeview.UnicodeClass')
 if($tree.Count -ne 1){throw 'EUM_FOLDER_TREE'}
 $folderName,$tab=if($Folder -eq 'recv'){'받은 쪽지함','받은쪽지'}else{'보낸 쪽지함','전송쪽지'}
 $h=$tree[0].Current.NativeWindowHandle
@@ -84,7 +87,13 @@ for($i=0;$i -lt 40;$i++){
   Start-Sleep -Milliseconds 100
   continue
  }
- if($selected -and (Visible-EumNodes|Where-Object {$_.Current.ClassName -eq 'TcxTabSheet' -and $_.Current.Name -eq $tab})){return $(if($General){"쪽지함 / $folderName"}else{"내PC 쪽지함 / $folderName"})}
+ if($selected -and @(Visible-EumNodes 'TcxTabSheet'|Where-Object {$_.Current.Name -eq $tab}).Count -eq 1){
+  if($PassList){
+   $list=@(Visible-EumNodes 'TOnUniTntListview.UnicodeClass')
+   if($list.Count -eq 1){return $list[0].Current.NativeWindowHandle}
+   if($list.Count -gt 1){throw 'list ambiguous'}
+  }else{return $(if($General){"쪽지함 / $folderName"}else{"내PC 쪽지함 / $folderName"})}
+ }
  Start-Sleep -Milliseconds 120
 }
 throw 'EUM_FOLDER_UNVERIFIED'

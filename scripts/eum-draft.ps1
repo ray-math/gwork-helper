@@ -14,19 +14,12 @@ if($draft.attachment -or $draft.attachments){
  if($Attachment -or ($draft.attachment -and $draft.attachments)){throw 'specify attachments once'}
  $Attachment=if($draft.attachments){$draft.attachments}else{$draft.attachment}
 }
-if($Attachment){
- $items=@(foreach($path in $Attachment){
-  if([string]::IsNullOrWhiteSpace($path)){throw 'empty attachment path'}
-  $entry=Get-Item -LiteralPath $path -ErrorAction Stop
-  if($entry -isnot [IO.FileInfo] -or $entry.FullName -notmatch '^[A-Za-z]:\\' -or $entry.Length -lt 1 -or $entry.Extension -notmatch '^\.(xlsx?|docx?|pptx?|hwpx?|odt|pdf|csv|txt|png|jpe?g)$'){throw 'unsupported attachment'}
-  $entry
- })
- if(@($items.Name|Sort-Object -Unique).Count -ne $items.Count){throw 'duplicate attachment name'}
- $file=if($items.Count -eq 1){$items[0].FullName}else{($items|ForEach-Object {'"'+$_.FullName+'"'}) -join ' '}
-}
+. "$PSScriptRoot/eum-files.ps1"
+$items=@(Get-EumFiles $Attachment)
 $title=[string]$draft.title
 $content=[string]$draft.content
 if($PSBoundParameters.ContainsKey('OriginalText') -and ![string]::Equals($content,$OriginalText,[StringComparison]::Ordinal)){throw 'ORIGINAL_TEXT_MISMATCH'}
+if($Discard -and !$DraftWindow){throw 'SPECIFY_VERIFIED_DRAFT_WINDOW'}
 if($DraftWindow -and $GroupWindow){throw 'choose one editor'}
 $group=$Name.Count -gt 1
 if(!$Name.Count -or $Name.Count -gt 30 -or (!$group -and $GroupWindow) -or @($Name|Sort-Object -Unique).Count -ne $Name.Count){throw 'recipient list invalid'}
@@ -92,7 +85,6 @@ if($roots|Where-Object {$_.Current.ClassName -in 'TFM_ucw_msgbox.UnicodeClass','
  })
 $reuse=$new.Count -gt 0
 if($DraftWindow -and !$reuse){throw 'DRAFT_CHANGED_OR_CLOSED'}
-if($reuse -and $Discard -and !$DraftWindow){throw 'SPECIFY_VERIFIED_DRAFT_WINDOW'}
 if($Discard -and ($VerifyOnly -or $group)){throw 'individual discard only'}
 $open=!$VerifyOnly -and !$reuse -and !$GroupWindow
 if($Attachment -and $GroupWindow){throw 'group attachment unavailable'}
@@ -147,28 +139,8 @@ if($reuse){
  }elseif($Attachment){throw 'ATTACHMENTS_NOT_VERIFIABLE'}
 }
 if($Attachment -and !$reuse){
- if($VerifyOnly -or (Get-EumWindow '#32770')){throw 'file dialog busy'}
- $chat=@($nodes|Where-Object {$_.Current.ClassName -eq 'TOnUniChatView' -and !$_.Current.IsOffscreen})
- if($chat.Count -ne 1){throw 'attachment panel unavailable'}
- $r=$chat[0].Current.BoundingRectangle
- if($r.Width -lt 140 -or $r.Height -lt 42){throw 'attachment panel hidden'}
- $pos=([int]($r.Height/2) -shl 16) -bor [int]($r.Width/2)
- foreach($msg in 512,513,514){$null=[GworkMsaa]::PostMessage($chat[0].Current.NativeWindowHandle,$msg,[int]($msg -eq 513),$pos)}
- $dialog=Wait-EumWindow '#32770'
- Start-Sleep -Milliseconds 240
- if($dialog.Current.Name -ne '열기' -or $new[0].Current.IsEnabled){throw 'file dialog not modal'}
- $dn=Get-Elements $dialog
-$f=@($dn|Where-Object {$_.Current.AutomationId -eq '1148' -and $_.Current.ClassName -eq 'Edit'})
-$btn=@($dn|Where-Object {$_.Current.AutomationId -eq '1' -and $_.Current.Name -eq '열기(O)'})
-if($f.Count -ne 1 -or $btn.Count -ne 1){throw 'file controls'}
-$fh=$f[0].Current.NativeWindowHandle
-if([GworkMsaa]::Value($fh) -or [GworkMsaa]::SendMessage($fh,12,0,$file) -ne 1 -or [GworkMsaa]::Value($fh) -cne $file){throw 'file changed'}
-$null=[GworkMsaa]::PostMessage($btn[0].Current.NativeWindowHandle,245,0,0)
-$focus.Restore()
- Start-Sleep -Milliseconds 150
-
- for($tick=0;$tick -lt 25 -and !$new[0].Current.IsEnabled;$tick++){Start-Sleep -Milliseconds 100}
- if(!$new[0].Current.IsEnabled -or (Get-EumWindow '#32770') -or (Get-EumWindow 'TFM_ucw_msgbox.UnicodeClass')){throw 'file selection unresolved'}
+ if($VerifyOnly){throw 'verify only'}
+ Add-EumFiles $new[0] $nodes $items ([GworkMsaa])
 }
 if(!$reuse -and !$VerifyOnly -and !$Discard){[IO.File]::WriteAllText($receipt,$stamp)}
 if($Discard){
@@ -193,7 +165,9 @@ if($Discard){
  }
  throw 'close not verified'
 }
-@{verified=$true;window=$hwnd;reused=$reuse;fileSelected=[bool]$Attachment;fileCount=$items.Count;schoolChecked=$true;sent=$false}|ConvertTo-Json -Compress
+$status=Get-EumAttachmentStatus $new[0] $items ([GworkMsaa]) $memo[0] $title
+if($items.Count -and ([string]$body.innerText).Replace("`r`n","`n") -cne $content.Replace("`r`n","`n")){throw 'draft changed'}
+@{verified=($status -ne 'unverified');attachmentStatus=$status;window=$hwnd;reused=$reuse;fileSelected=[bool]$Attachment;fileCount=$items.Count;schoolChecked=$true;sent=$false}|ConvertTo-Json -Compress
 } finally {
  if($focus){$focus.Dispose()}
  if($hasGate){$eumGate.ReleaseMutex()}

@@ -1,6 +1,6 @@
 // Refresh the stateless service adapters together, retaining the active session.
 delete require.cache[require.resolve('../services/portal/lookup.cjs')];
-for(const file of ['../services/edufine/portal-download.cjs','../services/edufine/attachment-view.cjs','../services/edufine/reader.cjs','../services/edufine/bulk.cjs','../services/edufine/budget.cjs','../services/portal/menus.cjs','../services/edufine/portal-actions.cjs'])
+for(const file of ['../services/portal/session.cjs','../services/edufine/portal-download.cjs','../services/edufine/attachment-view.cjs','../services/edufine/reader.cjs','../services/edufine/bulk.cjs','../services/edufine/budget.cjs','../services/portal/menus.cjs','../services/edufine/portal-actions.cjs'])
   delete require.cache[require.resolve(file)];
 const adapter=require('../services/edufine/portal-actions.cjs');
 const home='https://gwe.eduptl.kr/bpm_man_mn00_001.do';
@@ -49,10 +49,62 @@ async function quietDownloads({context,portal,main}){
     if(page&&!page.isClosed()&&(page.url()===url||page.url().startsWith('about:blank#')))await page.close().catch(()=>{});
   }
 }
+const restoreRequest=x=>x?.op==='restoreLogin'&&Object.keys(x).length===1;
+async function restoreLogin(session,{disconnected=()=>false,exclusiveRestore}={}){
+  let page=session.portal;
+  const fail=safeCode=>{throw Object.assign(Error(safeCode),{safeCode});};
+  if(!exclusiveRestore||!session.restorePortal)fail('HOST_UPDATE_REQUIRED');
+  if(page?.isClosed()){
+    const homes=session.context.pages().filter(p=>!p.isClosed()&&p.url().split('#')[0]===home);
+    if(homes.length>1)fail('PORTAL_PAGE_REQUIRED');
+    if(homes.length)session.portal=page=homes[0];
+    else{
+      if(!session.reopenPortal)fail('HOST_UPDATE_REQUIRED');
+      if(disconnected())fail('SESSION_CONNECTION_LOST');
+      await session.reopenPortal(disconnected);
+      return {ok:true,restored:true,reopened:true};
+    }
+  }
+  if(!page||page.url().split('#')[0]!==home)fail('PORTAL_HOME_UNAVAILABLE');
+  const guard=await require('../core/takeover.cjs').installTakeover(page);
+  const check=async()=>{
+    await guard.beforeStep();
+    if(disconnected()||page.url().split('#')[0]!==home)fail('VIEW_CHANGED');
+    const dialogs=page.getByRole('dialog');
+    if(await dialogs.count()!==1||!await dialogs.filter({hasText:/정보보호를 위해 업무포털을 로그아웃하였습니다/}).isVisible())
+      fail('PORTAL_EXPIRY_UNCONFIRMED');
+  };
+  await guard.begin();
+  try{
+    await check();
+    await session.restorePortal(check);
+    await check();
+    if(await guard.portalReload()!=='idle')fail('PORTAL_WORK_ACTIVE');
+    await page.reload({waitUntil:'domcontentloaded',timeout:15000});
+    if(page.url().split('#')[0]!==home)fail('PORTAL_HOME_UNAVAILABLE');
+    await page.locator('a.menuBtn').filter({hasText:/^나이스$/}).first().waitFor({state:'visible',timeout:6000});
+    await require('../services/portal/session.cjs').checkPortalLogin(page);
+    return {ok:true,restored:true,state:await guard.state()};
+  }finally{await guard.end();}
+}
 const quietRequest=x=>x?.op==='quietDownloads'&&Object.keys(x).length===1;
 module.exports={...adapter,showHome,quietDownloads,
-  validate:x=>quietRequest(x)?x:adapter.validate(x),
+  validate(x){
+    if(quietRequest(x)||restoreRequest(x))return x;
+    if(x?.pages!==undefined){
+      const {pages,...base}=x;
+      if(!['inspect','bulk','brief','menus','rows'].includes(base.op)||base.page!==undefined||
+         !Array.isArray(pages)||pages.length<2||pages.length>3||new Set(pages).size!==pages.length||
+         !pages.every(n=>Number.isSafeInteger(n)&&n>=0))
+        throw Object.assign(Error('PORTAL_INPUT_INVALID'),{safeCode:'PORTAL_INPUT_INVALID'});
+      for(const page of pages)adapter.validate({...base,page});
+      return x;
+    }
+    return adapter.validate(x);
+  },
   run(session,command,input,options){
+  if(input?.pages!==undefined)return {ok:false,code:'HOST_UPDATE_REQUIRED'};
+  if(command==='portal'&&restoreRequest(input))return restoreLogin(session,options);
   if(command==='portal'&&quietRequest(input))return quietDownloads(session);
   if(command==='portal'&&input?.op==='showHome'&&Object.keys(input).length===1)
     return showHome(session,options?.disconnected);
