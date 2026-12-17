@@ -46,8 +46,8 @@ module.exports=async function saveAttachments({page,frame,link,origin,body,check
     const target=await unique(files.getByText(expectedName,{exact:true}).and(links));
     if(!/\.(pdf|hwp|hwpx|docx|xlsx|pptx)$/i.test(expectedName))fail('DOCUMENT_TYPE_UNSUPPORTED');
     if(combined&&await target.evaluate(n=>n.title!=='(새창열기)'))fail('ATTACHMENT_VIEW_CHANGED');
-    const click=()=>withTarget(page,target,()=>target.click({timeout:4000}));
-    const result=await saveDocument(page,target,{origin,expectedName,outputDir:path.dirname(body.file),click,beforeSave:check});
+
+    const result=await saveDocument(page,target,{origin,expectedName,outputDir:path.dirname(body.file),beforeSave:check});
     if(onFile)await onFile(result);else saved.push(result);
   }
   return saved;

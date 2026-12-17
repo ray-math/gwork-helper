@@ -11,15 +11,11 @@ db.exec('PRAGMA query_only=ON;PRAGMA trusted_schema=OFF;BEGIN');
 const owners=db.prepare("SELECT DISTINCT msg_owner_id FROM tbl_message WHERE msg_kind='send' AND msg_owner_id=msg_send_id AND msg_send_name=? LIMIT 2").all(me);
 if(owners.length!==1||!owners[0].msg_owner_id)process.exit(2);
 const roots=downloadRoots();
-const configured=roots[0];
-for(const d of ['Messenger Download','메신저 다운로드','Downloads']){
-  if(configured&&['downloads','messenger download','메신저 다운로드'].includes(path.basename(configured).toLowerCase())){
-    const candidate=path.join(path.dirname(configured),d);
-    if(!roots.includes(candidate))roots.push(candidate);
-  }
+for(const folder of process.argv.slice(6,9)){
+ if(folder&&path.isAbsolute(folder)&&!roots.includes(folder))roots.push(folder);
 }
-
-const [subject,sender,at,index]=process.argv.slice(2);
+const [subject,source,stamp,index]=process.argv.slice(2);
+const sender=source.slice(1),at=stamp.slice(1);
 const rows=db.prepare("SELECT msg_srh_content,msg_send_name,msg_file_list,msg_read_date,msg_recv_date FROM tbl_message WHERE msg_owner_id=? AND msg_kind='recv' AND group_id='recv' AND msg_subject=? AND (?='' OR msg_send_name=?) AND (?='' OR substr(msg_recv_date,1,14)=?) LIMIT 2").all(owners[0].msg_owner_id,subject,sender,sender,at,at);
 const body=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
 if(rows.length===1&&rows[0].msg_srh_content){
@@ -33,7 +29,7 @@ if(rows.length===1&&rows[0].msg_srh_content){
 }
 db.close();
 if(rows.length!==1)process.exit(3);
-const files=parseAttachments(rows[0].msg_file_list,roots);
+const files=parseAttachments(rows[0].msg_file_list,roots,process.argv[9]==='verify');
 if(!files.length||files.length>20||files.length!==rows[0].msg_file_list.replace(/\|$/,'').split('|').length/4||+index>files.length)process.exit(4);
 const missing=[],blocked=[];
 files.forEach((f,i)=>{
@@ -44,15 +40,26 @@ files.forEach((f,i)=>{
 
 const compact=s=>String(s||'').replace(/\s+/g,'');
 const text=compact(rows[0].msg_srh_content),shown=compact(body);
-console.log(JSON.stringify({names:files.map(f=>f.name),root:roots[0],match:rows[0].unique===true&&!!text&&(shown===text||shown.replace(/[\u{10000}-\u{10FFFF}]/gu,"�".repeat(6))===text),read:/^[12]\d{13}/.test(rows[0].msg_read_date||''),total:files.length,local:files.filter(f=>f.localPath).length,missing,blocked}));
+console.log(JSON.stringify({hashes:files.map(f=>f.sha256||null),names:files.map(f=>f.name),root:roots[0],match:rows[0].unique===true&&!!text&&(shown===text||shown.replace(/[\u{10000}-\u{10FFFF}]/gu,"�".repeat(6))===text),read:/^[12]\d{13}/.test(rows[0].msg_read_date||''),total:files.length,local:files.filter(f=>f.localPath).length,missing,blocked}));
 '@
-function Check-Files([string]$body=''){
- $s=ConvertTo-Json -InputObject $body -Compress|node --no-warnings -e $check $PSScriptRoot $Subject $Sender $utc $Index
+$docs=[Environment]::GetFolderPath('MyDocuments')
+$known=(Get-ItemProperty -LiteralPath 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Explorer/User Shell Folders' -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'
+if(!$known){$known=Join-Path $HOME 'Downloads'}
+$messenger=Join-Path $docs '메신저 다운로드'
+$english=Join-Path $docs 'Messenger Download'
+function Check-Files([string]$body='',[switch]$Verify){
+ $validation=if($Verify){'verify'}else{'fast'}
+ $s=ConvertTo-Json -InputObject $body -Compress|node --no-warnings -e $check $PSScriptRoot $Subject "s$Sender" "t$utc" $Index $known $messenger $english $validation
  if($LASTEXITCODE){throw $(switch($LASTEXITCODE){2{'OWNER_UNVERIFIED'}3{'MESSAGE_NOT_UNIQUE'}4{'ATTACHMENT_INVALID'}default{'LOCAL_LOOKUP_FAILED'}})}
  $s|ConvertFrom-Json
 }
 function Result($state){
- @{state=$state;stage=$stage;total=$a.total;local=$a.local;verified=$state -in 'VERIFIED_LOCAL','DOWNLOADED_VERIFIED';index=$Index;missing=$a.missing;blocked=$a.blocked}|ConvertTo-Json -Compress
+ if($state -eq 'DOWNLOADED_VERIFIED'){
+  $checked=Check-Files -Verify
+  if($checked.missing.Count -or ($checked.names -join '|') -cne ($a.names -join '|')){$state='DOWNLOAD_UNVERIFIED'}
+  $a=$checked
+ }
+ @{state=$state;stage=$stage;sha256=$a.hashes;total=$a.total;local=$a.local;verified=$state -in 'VERIFIED_LOCAL','DOWNLOADED_VERIFIED';index=$Index;missing=$a.missing;blocked=$a.blocked}|ConvertTo-Json -Compress
 }
 $a=$null
 $utc=''
@@ -64,7 +71,7 @@ $hasGate=$false
 $focus=$null
 $eumGate=$null
 try {
- $a=Check-Files
+ $a=Check-Files -Verify
  if(!$a.missing.Count){return Result VERIFIED_LOCAL}
  if(!$Download){return Result MISSING_LOCAL}
  if([string]::IsNullOrWhiteSpace($Sender)){return Result SENDER_REQUIRED}

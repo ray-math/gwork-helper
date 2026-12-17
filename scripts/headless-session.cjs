@@ -207,8 +207,13 @@ async function openMainDisplaySession({portalOnly=false}={}){
   async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>{if(code==='HEADLESS_STARTUP_TIMEOUT')cancelled=true;reject(Object.assign(new Error(code),{safeCode:code}));},ms);})]);}finally{clearTimeout(timer);}}
   async function closeBrowser(){
     if(!browser.isConnected())return;
-    await bounded(profileDir?context.close():browser.close(),12000,'BROWSER_CLOSE_TIMEOUT');
-    if(browser.isConnected())fail('BROWSER_CLOSE_UNCONFIRMED');
+    try{await bounded(profileDir?context.close():browser.close(),12000,'BROWSER_CLOSE_TIMEOUT');}
+    catch(error){if(browser.isConnected()&&!/Target page, context or browser has been closed/.test(error.message))throw error;}
+    if(!browser.isConnected())return;
+    let finish;
+    const disconnected=new Promise(resolve=>{finish=resolve;browser.once('disconnected',finish);});
+    try{if(browser.isConnected())await bounded(disconnected,2500,'BROWSER_CLOSE_UNCONFIRMED');}
+    finally{browser.off('disconnected',finish);}
   }
   try{
     return await bounded((async()=>{
@@ -239,8 +244,11 @@ async function openMainDisplaySession({portalOnly=false}={}){
       localNetworkAccessGranted=true;
     }
     portal=await createMinimizedPage(browser,context,!!profileDir);
+    const downloads=await browser.newBrowserCDPSession();
+    const ids=profileDir?[]:(await downloads.send('Target.getBrowserContexts')).browserContextIds;
+    await require('../core/native-downloads.cjs').enable(context,downloads,ids[0]);
     await setWindowState(context,portal,'minimized');
-    if(profileDir)await require('./portal-actions.cjs').quietDownloads({context,portal});
+    if(profileDir)await require('./portal-actions.cjs').quietDownloads({context,portal},true);
     async function authenticate(portal,checkpoint=async()=>{}){
       try{
         mark('portal');

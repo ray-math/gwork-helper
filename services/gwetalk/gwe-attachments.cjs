@@ -30,14 +30,20 @@ function downloadRoots(home=process.env.GWE_TALK_HOME||path.join(process.env.Sys
   }catch{/* Use the standard folders below. */}
   const roots=[process.env.GWE_TALK_DOWNLOAD_DIR,configured,path.join(home,'Down'),path.join(home,'dn_temporary'),
     path.join(os.homedir(),'Documents','Messenger Download')];
-  if(configured&&path.basename(configured).toLowerCase()==='downloads')
-    roots.push(path.join(path.dirname(configured),'Messenger Download'));
-  if(configured&&path.basename(configured).toLowerCase()==='messenger download')
-    roots.push(path.join(path.dirname(configured),'Downloads'));
+  const docs=path.join(os.homedir(),'Documents');
+  roots.push(path.join(os.homedir(),'Downloads'),path.join(home,'temp'),path.join(docs,'메신저 다운로드'));
+  if(configured&&['downloads','messenger download','메신저 다운로드'].includes(path.basename(configured).toLowerCase()))
+    for(const name of ['Messenger Download','메신저 다운로드','Downloads'])roots.push(path.join(path.dirname(configured),name));
   return [...new Set(roots.filter(r=>r&&path.isAbsolute(r)&&!/^[/\\]{2}/.test(r)).map(r=>path.normalize(r)))];
 }
 
-function parseAttachments(raw,roots=downloadRoots()){
+function verifyAttachment(file,bytes){
+  if(!file||bytes<=0||bytes>52428800||regularLocal(file)?.size!==bytes)return;
+  const data=fs.readFileSync(file);
+  if(data.length!==bytes||(/\.pdf$/i.test(file)&&(data.subarray(0,5).toString()!=='%PDF-'||!data.subarray(-4096).includes('%%EOF'))))return;
+  return require('node:crypto').createHash('sha256').update(data).digest('hex');
+}
+function parseAttachments(raw,roots=downloadRoots(),verify=false){
   if(typeof raw!=='string'||!raw)return [];
   const fields=raw.split('|'),items=[];
   if(fields.at(-1)==='')fields.pop();
@@ -53,7 +59,12 @@ function parseAttachments(raw,roots=downloadRoots()){
       const file=path.join(root,name);
       if(regularLocal(file)?.size===bytes)matches.add(file);
     }
-    items.push({name,bytes,...(matches.size===1?{localPath:[...matches][0]}:{})});
+    const hits=[...matches];
+    if(verify&&hits.length){
+      const hashes=hits.map(file=>verifyAttachment(file,bytes));
+      if(hashes[0]&&new Set(hashes).size===1)items.push({name,bytes,localPath:hits[0],sha256:hashes[0]});
+      else items.push({name,bytes,invalid:true});
+    }else items.push({name,bytes,...(hits.length===1?{localPath:hits[0]}:{})});
   }
   return items;
 }

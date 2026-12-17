@@ -4,7 +4,7 @@ Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsof
 function Show-GworkSetup([switch]$Preview) {
     [xml]$markup = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- Title="Gwork Helper v0.2.10 베타 설치" Width="550" SizeToContent="Height" ResizeMode="NoResize"
+ Title="Gwork Helper v0.2.11 베타 설치" Width="550" SizeToContent="Height" ResizeMode="NoResize"
  WindowStartupLocation="CenterScreen" Background="#F5F8FC" Foreground="#15304B"
  FontFamily="Malgun Gothic" FontSize="14" UseLayoutRounding="True">
  <ScrollViewer VerticalScrollBarVisibility="Auto">

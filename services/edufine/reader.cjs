@@ -30,7 +30,6 @@ function sources(){
 
 const fs=require('node:fs/promises'),path=require('node:path');
 const {execFile}=require('node:child_process');
-const {withTarget}=require('../../core/takeover.cjs');
 function preview(file,term){
   return new Promise(resolve=>{
     const child=execFile('python',['-I','-B','-X','utf8',path.resolve(__dirname,'../../scripts/document-preview.py')],
@@ -82,7 +81,7 @@ async function run({page,frame,check,input,activeFrame,origin,outputDir}){
         await verify();
         const bodyFormat=(await target.innerText()).toLowerCase().includes('odt')?'odt':'pdf';
         await add(await require('./portal-download.cjs').saveDocument(page,target,{origin,outputDir:dir,bodyFormat,
-          beforeSave:verify,click:()=>withTarget(page,target,()=>target.click({timeout:3500}))}),'body');
+          beforeSave:verify}),'body');
       }
       const linked=tr.locator('a img[alt^="수신문서"]:visible');
       const icon=await linked.count()?linked:tr.locator('img[alt^="수신문서"]:visible');

@@ -302,12 +302,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
     if(await direct.count()){
       const target=await unique(direct);
       const outputDir=await wxs.documentDirectory(row,work);
-      const click=async()=>{
-        await validateRow();
-        if(!await target.evaluate((n,o)=>!n.href||n.origin===o||n.protocol==='blob:'&&new URL(n.href).origin===o,origin))fail('PORTAL_TARGET_INVALID');
-        return withTarget(page,target,()=>target.click({timeout:4000}));
-      };
-      body=await require('./portal-download.cjs').saveDocument(page,target,{origin,outputDir,click,beforeSave:validateRow,bodyFormat:format});
+      body=await require('./portal-download.cjs').saveDocument(page,target,{origin,outputDir,beforeSave:validateRow,bodyFormat:format});
     }else{
       if(format==='pdf')fail('NATIVE_PDF_NOT_OFFERED');
       body=await wxs.saveBody(row,number,async()=>{
@@ -336,21 +331,11 @@ async function perform({page,frame,origin,input,outputDir,check}){
     const tr=link.locator('xpath=ancestor::tr[1]');
     const box=tr.locator('input[type=checkbox]');
     const checked=frame.locator('tbody input[type=checkbox]:checked');
-    const save=await unique(frame.locator('img[title="PC저장"]'));
+    await unique(frame.locator('img[title="PC저장"]'));
     if(await box.count()!==1||await checked.count()>Number(await box.isChecked()))fail('CHECK_SELECTION');
     await check();
-    if(!await box.isChecked()){
-      if(await box.isVisible())await withTarget(page,box,()=>box.check({timeout:2500}));
-      else {
-        const label=await unique(tr.locator('label'));
-        if(!await label.evaluate(n=>n.control?.type==='checkbox'&&n.control.closest('tr')===n.closest('tr')))fail('CHECK_SELECTION');
-        await withTarget(page,label,()=>label.click({timeout:2500}));
-      }
-    }
-    await check();
-    if(!await box.isChecked()||await checked.count()!==1)fail('CHECK_SELECTION');
-    await withTarget(page,save,()=>save.click({timeout:3000}));
-    return {saveRequested:true,verified:false,check:'external-file'};
+    // PC저장 is a bulk action with no verifiable response URL. Leave selection intact.
+    fail('QUIET_DOWNLOAD_UNAVAILABLE');
   }
   if(op==='open'&&!row&&['기안','결재'].includes(name)){
     const target=await unique(frame.getByText(name,{exact:true}));
@@ -414,7 +399,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
 
   };
   if(op==='download'&&/^(문서저장|다운로드|내려받기|본문저장|첨부파일 다운로드)$/.test(name)){
-    return require('./portal-download.cjs').saveDocument(page,target,{outputDir,origin,click});
+    return require('./portal-download.cjs').saveDocument(page,target,{outputDir,origin,beforeSave:check});
   }
   if(op==='open'&&row===name&&origin===origins.edufine&&new URL(frame.url()).pathname.endsWith('/retrieveTmprCstdyDocList.do')){
     if(!await activeFrame(page,frame)||!await target.evaluate((n,t)=>{

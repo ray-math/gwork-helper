@@ -122,11 +122,17 @@ function parseArgs(argv){
     else if(arg.startsWith('--days='))args.days=Number(arg.slice(7));
     else if(arg.startsWith('--offset='))args.offset=Number(arg.slice(9));
     else if(arg==='--csv')args.csv=true;
+    else if(arg==='--recent')args.recent=true;
     else if(/^--preview=[1-5]:[1-9]\d*$/.test(arg))selected=arg.slice(10).split(':').map(Number);
     else if(arg.startsWith('--'))fail('INVALID_SEARCH');
     else args.terms.push(arg);
   }
   if(args.csv&&(selected||args.offset))fail('INVALID_SEARCH');
+  if(args.recent){
+    if(selected||args.csv||args.missing)fail('INVALID_SEARCH');
+    args.days??=4;
+    args.roots=[];
+  }
   return {args,selected};
 }
 module.exports={search,spreadsheet,preview,parseArgs};
@@ -139,7 +145,9 @@ if(require.main===module){
     const {args,selected}=parseArgs(process.argv.slice(2));
     Object.assign(args,{file:path.join(home,'Data/message/msg_data.db'),name});
     const result=search(args);
-    if(args.csv){
+    if(args.recent){
+      console.log(JSON.stringify({days:args.days,more:result.more,items:result.items.map(m=>[m.date,m.direction,m.subject.slice(0,80),m.excerpt.slice(0,130),m.attachments?.length||0])}));
+    }else if(args.csv){
       const dest=path.join(__dirname,'../private/gwe-'+require('node:crypto').randomUUID()+'.csv');
       fs.writeFileSync(dest,spreadsheet(result.items),{flag:'wx',mode:0o600});
       console.log(JSON.stringify({file:dest,count:result.items.length}));

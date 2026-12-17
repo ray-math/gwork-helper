@@ -12,7 +12,7 @@ const navigation = ['link','menuitem','treeitem','tab'];
 const containers = ['dialog','tabpanel','grid','table','region','group','navigation','tree','main'];
 const extension=null;
 const actions = {
-  reportInfo:['dialog'],reportText:['dialog'],reportPdf:['dialog'],inspect:[], rows:[], fill:['textbox','searchbox','spinbutton'], digits:['textbox','spinbutton'], select:['combobox'], options:['combobox'], check:['checkbox','radio'],
+  reportInfo:['dialog'],reportText:['dialog'],reportPdf:['dialog'],reportExcel:['dialog'],inspect:[], rows:[], fill:['textbox','searchbox','spinbutton'], digits:['textbox','spinbutton'], select:['combobox'], options:['combobox'], check:['checkbox','radio'],
   click:['button',...navigation], pdf:['button','link'],
   read:[...fields,'gridcell','cell','heading','status','button','link','option','columnheader'],
 };
@@ -234,9 +234,9 @@ async function inspect(scope,contains){
 
 const {projectRows}=require('../../core/table.cjs');
 
-async function savePdf(page,target,outputDir){
+async function saveReport(page,target,outputDir,excel=false){
   if(!outputDir||!path.isAbsolute(outputDir))fail('ACTION_OUTPUT_REQUIRED');
-  const [download]=await Promise.all([page.waitForEvent('download',{timeout:10000}),withTarget(page,target,()=>target.click(options))]);
+  const download=await require('../../core/native-downloads.cjs').capture(page,{target,origin});
   official(download.url());
   const stream=await download.createReadStream();
   let length=0;const parts=[];
@@ -246,13 +246,12 @@ async function savePdf(page,target,outputDir){
     parts.push(part);
   }
   const data=Buffer.concat(parts);
-  const trailer=/startxref\s+(\d+)\s+%%EOF\s*$/.exec(data.subarray(-4096).toString('latin1'));
-  const offset=Number(trailer?.[1]);
-  if(!/^%PDF-(?:1\.[0-7]|2\.0)[\r\n]/.test(data.subarray(0,10).toString('latin1'))||!Number.isSafeInteger(offset)||
-     offset<9||offset>=length||!/^(?:xref\s|\d+\s+\d+\s+obj\b)/.test(data.subarray(offset,offset+32).toString('latin1')))fail('ACTION_PDF_INVALID');
-  const pdfFile=path.join(outputDir,randomUUID()+'.pdf');
-  await fs.writeFile(pdfFile,data,{flag:'wx'});
-  return {pdfFile,bytes:length};
+  const {matches}=require('../../core/file-formats.cjs');
+  const ext=excel?(matches(data,'.xls')?'.xls':'.xlsx'):'.pdf';
+  if(!matches(data,ext))fail(excel?'ACTION_EXCEL_INVALID':'ACTION_PDF_INVALID');
+  const file=path.join(outputDir,randomUUID()+ext);
+  await fs.writeFile(file,data,{flag:'wx',mode:0o600});
+  return {[excel?'excelFile':'pdfFile']:file,bytes:length};
 }
 
 // Keep content and node identities in the page. An identical redraw still
@@ -404,6 +403,7 @@ function inspectTarget(target,read){
     return {safe:true,actual};
   }
   return {safe:true,tag:el.tagName,title:el.title,aria:el.getAttribute('aria-label'),text:el.innerText?.trim(),
+    fileLink:!!el.closest('a[download]')||/\.(pdf|xlsx?|hwpx?|odt|docx|pptx)$/i.test(el.closest('a[href]')?.pathname||''),
     submit:!!(el.form&&el.type==='submit'),role:el.getAttribute('role')||(['A','AREA'].includes(el.tagName)?'link':'button')};
 }
 
@@ -425,13 +425,13 @@ async function execute(page,input,{outputDir,beforeStep}={}){
         results.push(await extension.run(page,step,{execute,beforeStep,named,fail,attempt(){changeAttempted=true;}}));
         continue;
       }
-      if(['reportPdf','reportText','reportInfo'].includes(op)){
+      if(['reportExcel','reportPdf','reportText','reportInfo'].includes(op)){
         const dialog=await unique(named(page,'dialog',name));
         const element=await unique(visible(dialog.locator('iframe')));
         const f=await (await element.elementHandle(options)).contentFrame();
         const valid=()=>f&&f.url().split('?')[0]===origin+'/thirdparty/crownix/crownixhtml.jsp';
         if(!valid())fail(op==='reportPdf'?'ACTION_PDF_REQUIRED':'REPORT_TARGET_INVALID');
-        if(op!=='reportPdf'){
+        if(op==='reportText'||op==='reportInfo'){
           if(op==='reportText'){
             // Use only the viewer's zoom, never the desktop or a download button.
             for(let i=0;i<3;i++){
@@ -455,14 +455,15 @@ async function execute(page,input,{outputDir,beforeStep}={}){
           results.push(report);
           continue;
         }
-        const pdf=visible(f.locator('button[title="PDF 파일로 저장"]'));
-        if(!await pdf.count()){
+        const excel=op==='reportExcel';
+        const control=visible(f.locator(excel?'button[title="Microsoft Excel 파일로 저장"]':'button[title="PDF 파일로 저장"]'));
+        if(!await control.count()){
           const menu=await unique(named(f,'button','저장'));
           await withTarget(page,menu,()=>menu.click(options));
         }
         await beforeStep?.();
         if(!valid()||!await dialog.isVisible())fail('ACTION_PDF_REQUIRED');
-        results.push(await savePdf(page,await unique(pdf),outputDir));
+        results.push(await saveReport(page,await unique(control),outputDir,excel));
         continue;
       }
       const scope=await scopeFor(page,step);
@@ -539,6 +540,7 @@ async function execute(page,input,{outputDir,beforeStep}={}){
         if(op==='assert'&&actual!==value)fail('ACTION_ASSERTION_FAILED');
         if(op==='read')result={value:typeof actual==='string'?actual.slice(0,1000):actual};
       }else if(op==='click'||op==='pdf'){
+        if(op==='click'&&(check.fileLink||/^(?:파일)?(?:다운로드|내려받기|엑셀저장|엑셀다운로드|PDF저장)$/i.test(compact(name))))fail('QUIET_DOWNLOAD_UNAVAILABLE');
         if(autoClick){
           if(!actions.click.includes(check.role)||(steps[results.length+1]?.fresh&&!['button','link'].includes(check.role)))fail('ACTION_TARGET_INVALID');
           guardLabel(name,op,check.role,modify);
@@ -554,7 +556,7 @@ async function execute(page,input,{outputDir,beforeStep}={}){
           if(editing.test(caption(text))&&caption(text)!==caption(name))fail('ACTION_LABEL_MISMATCH');
         }
         if(check.submit&&!permitted&&!basic.test(caption(name))&&!report.test(caption(name))&&!editing.test(caption(name)))fail('ACTION_FORBIDDEN');
-        if(op==='pdf')result=await savePdf(page,target,outputDir);
+        if(op==='pdf')result=await saveReport(page,target,outputDir);
         else {
           if(editing.test(caption(name)))changeAttempted=true;
           const next=steps[results.length+1];
