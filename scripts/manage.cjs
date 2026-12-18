@@ -34,16 +34,28 @@ function addedRules(bytes,expected){
   }
   return [...matches][0]||'';
 }
+// Rename only a single legacy tree. Never merge two users' directories.
 function manage(root,op,stage,local=process.env.LOCALAPPDATA){
-  const file=k=>safe(root,k),priv=k=>file('private/'+k);
-  const manifest=file('distribution.json'),old=read(manifest);
-  check(read(file('package.json')).name==='gwork-helper'&&['Reset','Remove','Update'].includes(op));
+  const priv=k=>safe(root,'private/'+k);
   check(!fs.existsSync(priv('runtime-state.json')));
   if(fs.existsSync(priv('runner.lock'))){
     const {pid}=read(priv('runner.lock'));
     check(Number.isSafeInteger(pid)&&pid>0);
     try{process.kill(pid,0);throw Error('CLOSE_GWORK_EDGE');}catch(e){if(e.code!=='ESRCH')throw e;}
   }
+  if(op!=='Update')return apply(root,op,stage,local);
+  const prior=safe(root,'local'),next=safe(root,'my');
+  if(!fs.existsSync(prior))return apply(root,op,stage,local);
+  check(fs.statSync(prior).isDirectory());
+  if(fs.existsSync(next))throw Error('BOTH_LOCAL_AND_MY_EXIST');
+  fs.renameSync(prior,next);
+  try{return apply(root,op,stage,local);}
+  catch(e){fs.renameSync(next,prior);throw e;}
+}
+function apply(root,op,stage,local){
+  const file=k=>safe(root,k),priv=k=>file('private/'+k);
+  const manifest=file('distribution.json'),old=read(manifest);
+  check(read(file('package.json')).name==='gwork-helper'&&['Reset','Remove','Update'].includes(op));
   const managed=k=>/^(?:(?:scripts|services|skills|core|specs)\/|(?:package\.json|pnpm-lock\.yaml|gwork-helper\.cmd|AGENTS\.md|CLAUDE\.md|USER_GUIDE\.md|README\.md)$)/.test(k);
   const keys=Object.keys(old.files);
   check(keys.includes('scripts/manage.cjs'));
@@ -66,12 +78,12 @@ function manage(root,op,stage,local=process.env.LOCALAPPDATA){
       if(Object.hasOwn(next.files,k))check(hash(safe(stage,k))===next.files[k]);
       if(fs.existsSync(dst)&&hash(dst)!==old.files[k]){
         // Never run a backup. Existing tools can stay in place only on an identical upstream base.
-        if(old.files[k]&&old.files[k]===next.files[k]&&/\.(cjs|py)$/.test(k)&&k!=='scripts/manage.cjs')retained.push(k);
+        if(old.files[k]&&old.files[k]===next.files[k]&&/\.(cjs|py)$/.test(k)&&!['scripts/manage.cjs','scripts/local.cjs'].includes(k))retained.push(k);
         else changed.push(k);
       }
     }
-    const backup='local/previous-'+old.version+'-'+crypto.randomUUID();
-    const rules=file('local/rules.md'),review=[],imported=[];
+    const backup='my/previous-'+old.version+'-'+crypto.randomUUID();
+    const rules=file('my/rules.md'),review=[],imported=[];
     let extra='';
     for(const k of changed){
       const dst=file(backup+'/'+k+'.bak');
@@ -136,13 +148,18 @@ if(require.main===module){
   const here=path.resolve(__dirname,'..');
   if(target)check(op==='Update'&&path.resolve(stage)===here&&path.isAbsolute(target));
   const report=manage(target||here,op,stage);
+  if(op==='Update'){
+    const result=require('./local.cjs').inspect(target||here);
+    console.log('개인 기능 정적 점검 · 스킬 '+result.skills.length+'개 · 확인 필요 '+result.issues.length+'건');
+    for(const item of result.issues)console.log('개인 기능 검토 필요',item.file,item.reason);
+  }
   if(report){
     if(report.backup)console.log('개인 수정 원본 보관 '+report.backup);
     if(report.retained.length)console.log('배포 원본 동일 · 기존 코드 유지 '+report.retained.join(', '));
-    if(report.imported.length)console.log('local/rules.md 반영 '+report.imported.join(', '));
+    if(report.imported.length)console.log('my/rules.md 반영 '+report.imported.join(', '));
     if(report.review.length){
       console.log('검토 필요 · 자동 적용하지 않은 수정 '+report.review.join(', '));
-      console.log('이전 공식본·백업·새 공식본을 대조해 개인 변경만 local/로 옮기고 검증하세요. 백업은 실행하지 마세요.');
+      console.log('이전 공식본·백업·새 공식본을 대조해 개인 변경만 my/로 옮기고 검증하세요. 백업은 실행하지 마세요.');
     }
   }
 }

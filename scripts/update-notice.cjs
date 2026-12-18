@@ -16,7 +16,7 @@ function day(){
   return [d.getFullYear(),d.getMonth()+1,d.getDate()].join('-');
 }
 function cache(dir){
-  if(fs.existsSync(path.join(dir,'local','no-update-check')))return;
+  if(fs.existsSync(path.join(dir,'my','no-update-check')))return;
   const priv=path.join(dir,'private');
   if(!fs.existsSync(path.join(priv,'profile.json'))||fs.lstatSync(priv).isSymbolicLink())return;
   return path.join(priv,'update-notice.json');

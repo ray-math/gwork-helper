@@ -13,7 +13,7 @@ description: 강원 나이스 메뉴 탐색·목록 조회·입력·저장 검�
 
 - `lookup 업무명`은 현재 조건을 확인하고 종료한다. names와 values를 대조한다. `prepare 업무명 --date YYYY-MM-DD`의 screen은 보이는 중복 후보만, editHints는 이전 항목명·입력 방법만 알려준다. 현재 화면에서 대조한다.
 - needsInspection이면 같은 탭에서 route와 현재 메뉴를 대조한다. `map 업무명`은 경로가 불확실할 때만 쓴다. act --input=-에 `{"steps":[{"op":"inspect","contains":["항목명"]}]}` 형식으로 묶어 보낸다. 탭 본문·버튼은 [details, 표는 rows](../../specs/actions.md). NO_SHARED_SESSION이면 실제 요청에 한해 connect 한 번. [오류 복구](../../specs/recovery.md).
-- [신청 양식](../../specs/actions.md#입력과-파일)은 한국 날짜와 요청값을 적용하고 기존 건·필수값을 대조한다. 미확정 사항만 묻는다. 저장 후 [목록과 상세 검증](../../specs/README.md). 승인요청·결재·발송 금지. 검증 성공은 finish --verified, 중단은 finish. saved는 위치 기억 여부다. 응답 유실 시 변경을 반복하지 않는다.
+- [신청 양식](../../specs/actions.md#입력과-파일)은 한국 날짜와 요청값을 적용하고 기존 건·필수값을 대조한다. 미확정 사항만 묻는다. 저장 후 [목록과 상세 검증](../../specs/README.md). 기본 도구는 승인요청·결재·발송 전까지 처리한다. [개인 기능 추가](../../specs/learning.md#개인-기능-추가)는 별도다. 검증 성공은 finish --verified, 중단은 finish. saved는 위치 기억 여부다. 응답 유실 시 변경을 반복하지 않는다.
 - 학습한 조회 2~3개는 batch, 서비스가 다르면 `multi 업무명 --edufine 목록명 검색어`. 성공한 항목을 반복하지 않는다. 보고서는 reportText 우선. [출장·정산](../../specs/travel.md).
 
 ## 업무포털
