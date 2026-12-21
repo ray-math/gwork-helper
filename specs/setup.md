@@ -8,7 +8,7 @@
 4. 암호는 이 PC의 설치 창에만 입력하세요. **동의하고 설치**를 누르면 전용 Edge 프로필을 준비하고 나이스 로그인과 화면 연결을 확인합니다. 기존 업무포털 로그인이 끊길 수 있습니다. 이미 동의한 경우 **설정 적용**으로 진행합니다.
 5. 설치 폴더를 유지하세요. 바탕화면에 Gwork 바로가기 하나를 만들고 Codex용 스킬을 연결합니다. Claude Code는 폴더의 CLAUDE.md를 사용합니다. 두 번째부터 같은 cmd 파일로 나이스를 엽니다. 설정을 다시 열려면 설치를 다시 요청하세요.
 
-Gwork 초기 설정에서 한컴 HWPX 변환기가 없으면 [한컴 공식 다운로드 안내](https://www.hancom.com/support/faqCenter/faq/detail/3131)에 있는 설치 파일을 내려받아 해시와 전자서명을 확인한 뒤 자동 설치합니다. Windows 권한 확인 창이 뜰 수 있습니다. 설치 실패 시 나이스 설정은 계속되며 Gwork 설치를 다시 실행하면 변환기 설치를 재시도합니다.
+Gwork 초기 설정과 업데이트에서 한컴 HWPX 변환기가 없으면 [한컴 공식 다운로드 안내](https://www.hancom.com/support/faqCenter/faq/detail/3131)에 있는 설치 파일을 내려받아 해시와 전자서명을 확인한 뒤 자동 설치합니다. Windows 권한 확인 창이 뜰 수 있습니다. 실패해도 나이스 설정은 계속됩니다. `./scripts/setup-hancom.ps1`로 재시도할 수 있습니다.
 
 한글 문서 작업에는 Python이 필요합니다. 공문 본문은 WXSClient, PDF 발췌는 PyMuPDF 또는 pypdf, 쪽지는 본인의 GWE Talk 로컬 기록을 사용합니다. 이 선택 프로그램과 인증 프로그램은 자동 설치하지 않습니다.
 
@@ -44,7 +44,7 @@ powershell.exe -NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypa
 
 전용 프로필은 개인 Edge와 분리되며, 방문 기록과 캐시가 남을 수 있습니다. 새 실행 때 로그인 쿠키를 지웁니다. 설치 동의 후 https://klef.gwe.go.kr 의 WXSClient 열기 권한을 전용 프로필에서 자동 설정합니다. 기존 임시 모드에서 전용으로 전환할 때만 `./scripts/setup-neis.ps1 -RememberEdge`를 실행하세요.
 
-[한글 양식 작업](hanword.md)에는 Python 3.10 이상이 필요합니다. HWP를 HWPX로 변환할 때만 한컴 HWPX 변환기도 필요합니다. 설치 여부는 `./scripts/convert-hanword.ps1 -Check`로 확인하세요.
+[한글 양식 작업](hanword.md)에는 Python 3.10 이상이 필요합니다. Python은 별도로 설치하세요. `./scripts/setup-runtime.ps1 -Check`에서 나이스 실행 환경은 ready, Python은 pythonReady, 한컴 변환기는 converterReady, 두 가지가 모두 필요한 HWP 열람 환경은 hwpReadReady로 확인합니다.
 
 새 설치 시 전용 Edge가 시작되기 전에 등록·서명을 확인해 에듀파인 WXSClient만 자동 허용한다. 이전 설치에서 허용을 요청하면 `./scripts/setup-neis.ps1 -WxsProtocol Auto`로 다음 시작에 적용한다. 철회는 창을 닫은 상태에서 `-WxsProtocol Forget`. 기기 접근 권한과 별개다. WXS_VIEWER_NOT_READY이면 기존 창·등록·서명을 먼저 확인한다.
 

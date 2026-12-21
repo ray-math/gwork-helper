@@ -7,6 +7,7 @@
 설치 루트에서 Python 3.10 이상으로 실행한다. 외부 Python 패키지는 필요 없다.
 
 ```powershell
+python -I -B -X utf8 scripts/gwork-hwpx.py inspect "예전 자료.hwp" --limit 40
 python -I -B -X utf8 scripts/gwork-hwpx.py inspect 원본.hwpx --contains 신청 --limit 8
 python -I -B -X utf8 scripts/gwork-hwpx.py inspect 원본.hwpx --table 0 --offset 0 --limit 20
 ```
@@ -29,7 +30,9 @@ $digest에는 예를 들어 `$digest = (python -I -B -X utf8 scripts/gwork-hwpx.
 
 ## HWP 입력
 
-한컴 HWPX 변환기가 있는 PC에서만 사본을 변환한다. 변환본을 inspect한 후 위 절차를 따른다.
+참고용 HWP는 호스트에서 위 inspect 명령으로 바로 읽는다. 한컴 HWPX 변환기로 임시 사본을 변환하고 검증한 뒤 정리한다. 실패하면 `./scripts/setup-runtime.ps1 -Check`의 pythonReady와 converterReady를 확인한다. 변환기가 없으면 업데이트나 설치 절차로 복구한다.
+
+편집이 필요할 때만 아래 명령으로 HWPX 사본을 만든다. HWP 조회 결과의 sha256은 원본 값이다. 편집 계획에는 HWPX 사본을 다시 inspect해서 얻은 값을 쓴다.
 
 ```powershell
 ./scripts/convert-hanword.ps1 -Check

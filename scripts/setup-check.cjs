@@ -13,6 +13,10 @@ async function verify(run,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)))
     const current=await call('status');
     if(current.ok&&current.connected){
       if(current.portalOnly)return safe('PORTAL_ONLY');
+      if(current.mainClosed)return safe('SESSION_NOT_READY');
+      if(current.neis==='expired')return safe('NEIS_SESSION_EXPIRED');
+      if(current.neis==='expiryPrompt')return safe('NEIS_EXTENSION_REQUIRED');
+      if(current.ready===false)return safe(current.state==='paused'?'MANUAL_CONTROL':'SESSION_NOT_READY');
       return {ok:true,connected:true,reused:!!login.reused};
     }
     if(!['SESSION_NOT_READY','SESSION_STARTING','SESSION_CONNECTION_LOST'].includes(current.code))

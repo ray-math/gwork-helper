@@ -439,6 +439,19 @@ async function cli(args,ready){
     return dispatch(winner);
   }
 }
+const loginHints=new Map([
+  ['PORTAL_LOADING_TIMEOUT','포털 로딩이 끝나지 않았다. 네트워크와 인증 프로그램의 실행 상태를 확인한다.'],
+  ['PORTAL_LOGIN_MISSING','인증서 로그인 버튼이 보이지 않는다. 포털 점검 안내와 로그인 화면을 확인한다.'],
+  ['PORTAL_LOGIN_BLOCKED','포털 로그인 버튼이나 공지 창을 조작할 수 없다. 화면을 가린 안내와 브라우저 권한 요청을 확인한다.'],
+  ['PORTAL_LOGIN_NOT_UNIQUE','로그인 버튼이 여러 개다. 포털 로그인 화면의 버튼 구성을 확인한다.'],
+  ['PORTAL_NOTICE_CLOSE_NOT_UNIQUE','공지 닫기 버튼이 여러 개다. 공지 내용을 직접 확인한다.'],
+  ['CERT_CLIENT_NOT_READY','인증서 선택 화면이 준비되지 않았다. 인증 프로그램 설치·실행 상태와 업무포털의 로컬 네트워크 접근 권한을 확인한다.'],
+  ['CERT_MODAL_NOT_UNIQUE','인증서 창 한 개를 확인할 수 없다. 중복 창이나 닫힌 인증서 창이 있는지 확인한다.'],
+  ['CERT_DISK_NOT_UNIQUE','하드디스크 버튼이 여러 개다. 인증서 저장 매체 선택 화면을 확인한다.'],
+  ['CERT_LIST_EMPTY','인증서 목록이 비어 있다. 인증 프로그램 실행 상태와 하드디스크의 인증서 저장 위치를 확인한다.'],
+  ['CERT_PASSWORD_INPUT_BLOCKED','인증서 암호 입력란을 확인할 수 없다. 키보드 보안 프로그램과 입력란을 가린 안내를 확인한다.'],
+  ['CERT_CONFIRM_NOT_UNIQUE','인증서 확인 버튼 한 개를 확인할 수 없다. 인증서 선택 창의 버튼 구성을 확인한다.']
+]);
 // Normal replies stay compact. Never replay uncertain changes.
 function guide(r,command,args=[]){
   if(r?.ok&&typeof r.saved==='boolean'&&['lookup','finish','tab'].includes(command))
@@ -446,6 +459,8 @@ function guide(r,command,args=[]){
   if(!r||Array.isArray(r)||r.ok&&!r.needsInspection||r.next)return r;
   const suggest=(next,hint)=>({...r,next,hint:r.hint||hint});
   const codes=[r.code,r.neis?.code,r.portal?.code,r.edufine?.code,...(Array.isArray(r.results)?r.results.map(x=>x?.code):[])];
+  const loginFailure=codes.find(code=>loginHints.has(code));
+  if(loginFailure)return suggest('inspect',loginHints.get(loginFailure));
   if(codes.includes('PORTAL_HOME_CLOSED'))return suggest('login','포털 홈만 닫혔다. 로그인 허용 범위에서 portal --input=-에 {"op":"restoreLogin"}을 한 번 보내고 작업 탭은 유지한다.');
   if(codes.includes('PORTAL_LOGIN_EXPIRED'))return suggest('login','업무포털 자동 로그아웃. 로그인 허용 범위에서 portal --input=-에 {"op":"restoreLogin"}을 한 번 보내고 실패한 조회만 재개한다. 기존 창은 닫지 않는다.');
   if(codes.includes('NEIS_SESSION_EXPIRED'))return suggest('status','나이스 만료 안내가 확인됐다. 기존 작업의 저장 여부를 대조하고 입력은 반복하지 않는다.');

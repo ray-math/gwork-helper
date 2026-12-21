@@ -29,6 +29,14 @@ function Find-GworkTool([string]$Name) {
         if ([IO.File]::Exists($fallback)) { return $fallback }
     }
 }
+function Test-GworkDocumentPython {
+    $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$python -or $python.Source -match '\\Microsoft\\WindowsApps\\python.exe$') { return $false }
+    try {
+        & $python.Source -I -B -c 'import sys,zipfile,xml.dom.minidom;sys.exit(sys.version_info < (3,10))' *> $null
+        return $LASTEXITCODE -eq 0
+    } catch { return $false }
+}
 function Test-GworkPlaywright {
     if ($version -lt $minimum) { return $false }
     try {
@@ -48,12 +56,21 @@ $version = Get-GworkNodeVersion
 $minimum = [version]'22.13.0'
 if ($Check) {
     $installed = Test-GworkPlaywright
+    $pythonReady = Test-GworkDocumentPython
+    $converter = Join-Path $PSScriptRoot 'convert-hanword.ps1'
+    $hancomReady = $false
+    if (Test-Path -LiteralPath $converter -PathType Leaf) {
+        $hancomReady = (& $converter -Check | ConvertFrom-Json).available -eq $true
+    }
     [ordered]@{
         ready = $version -ge $minimum -and $installed
         nodeVersion = [string]$version
         pnpm = [bool](Find-GworkTool 'pnpm.cmd')
         npm = [bool](Find-GworkTool 'npm.cmd')
         playwright = $installed
+        pythonReady = $pythonReady
+        converterReady = $hancomReady
+        hwpReadReady = $pythonReady -and $hancomReady
     } | ConvertTo-Json -Compress
     return
 }

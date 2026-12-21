@@ -46,7 +46,21 @@ try {
     }
     try { Invoke-SetupWorker $runtime } catch { if ($showProgress) { $window.Close() }; throw }
     if ($PrepareOnly) {
-        & $runtime -Check
+        $check = & $runtime -Check | ConvertFrom-Json
+        if (!$check.converterReady) {
+            $reason = ''
+            try {
+                Invoke-SetupWorker (Join-Path $PSScriptRoot 'setup-hancom.ps1')
+            } catch {
+                $reason = $_.Exception.GetBaseException().Message
+            }
+            $check = & $runtime -Check | ConvertFrom-Json
+            if (!$check.converterReady) {
+                Write-Warning "한컴 HWPX 변환기를 확인하지 못했습니다. ./scripts/setup-hancom.ps1로 다시 시도하세요. $reason"
+            }
+        }
+        if (!$check.pythonReady) { Write-Warning '한글 문서 작업에는 Python 3.10 이상이 필요합니다. 설치 후 ./scripts/setup-runtime.ps1 -Check로 확인하세요.' }
+        $check | ConvertTo-Json -Compress
         if (Test-Path -LiteralPath (Join-Path $root 'private\profile.json')) {
             try { $null = & (Join-Path $PSScriptRoot 'gwork-shell.ps1') -Shortcut -MigrateOnly }
             catch { Write-Warning '기존 바탕화면 바로가기는 그대로 뒀습니다.' }
@@ -68,6 +82,11 @@ try {
             [void][Windows.MessageBox]::Show("한컴 HWPX 변환기를 준비하지 못했습니다. 나이스 설정은 계속합니다. HWP 변환이 필요하면 설치를 다시 실행하세요.`n$reason",'Gwork 설치 확인','OK','Warning')
         }
         finally { if ($showProgress) { $window.Close() } }
+        $check = & $runtime -Check | ConvertFrom-Json
+        if (!$check.pythonReady) {
+            Add-Type -AssemblyName PresentationFramework
+            [void][Windows.MessageBox]::Show('한글 문서 작업에는 Python 3.10 이상이 필요합니다. 나이스 설정은 계속합니다.','Gwork 설치 확인','OK','Warning')
+        }
         & (Join-Path $PSScriptRoot 'setup-neis.ps1') -Wizard
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }

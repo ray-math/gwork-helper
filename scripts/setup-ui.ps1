@@ -4,7 +4,7 @@ Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsof
 function Show-GworkSetup([switch]$Preview) {
     [xml]$markup = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- Title="Gwork Helper v0.3.1 베타 설치" Width="550" SizeToContent="Height" ResizeMode="NoResize"
+ Title="Gwork Helper v0.3.2 베타 설치" Width="550" SizeToContent="Height" ResizeMode="NoResize"
  WindowStartupLocation="CenterScreen" Background="#F5F8FC" Foreground="#15304B"
  FontFamily="Malgun Gothic" FontSize="14" UseLayoutRounding="True">
  <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -160,6 +160,14 @@ function Complete-GworkSetup {
             switch -Regex ($reply.code) {
                 '^(EDGE_MEMORY_UNAVAILABLE|HOST_MEMORY_UNAVAILABLE|HOST_RESOURCES_UNAVAILABLE)$' { $message = 'Windows에서 실행 자원을 확보하지 못했습니다. 사용하지 않는 앱을 닫고 Gwork를 실행하세요. 다시 설치할 필요는 없습니다.' }
                 '^CERT_(LIST_EMPTY|SELECTION_REQUIRED)$' { $message = '업무포털에서 일치하는 인증서 한 개를 찾지 못했습니다. 인증 프로그램과 서명 인증서 저장 위치, 같은 이름의 중복 인증서를 확인하세요.' }
+                '^CERT_CLIENT_NOT_READY$' { $message = '인증창이나 인증서 목록이 준비되지 않았습니다. 업무포털 인증 프로그램 실행 상태와 브라우저 권한 안내를 확인하세요.' }
+                '^CERT_PASSWORD_INPUT_BLOCKED$' { $message = '인증서 암호 입력란을 사용할 수 없습니다. 인증창의 키보드 보안 안내를 확인하세요.' }
+                '^(CERT|PORTAL)_.+_NOT_UNIQUE$' { $message = '인증창이나 버튼이 여러 개라 자동 조작을 중단했습니다. 전용 창에서 중복 창과 안내를 확인하세요.' }
+                '^PORTAL_LOGIN_(BLOCKED|MISSING)$' { $message = '로그인 버튼을 사용할 수 없습니다. 포털 공지와 브라우저 권한 요청을 확인하세요.' }
+                '^PORTAL_LOADING_TIMEOUT$' { $message = '포털 로딩이 길어지고 있습니다. 네트워크 연결과 포털 점검 여부를 확인하세요.' }
+                '^NEIS_SESSION_EXPIRED$' { $message = '나이스 연결이 만료되었습니다. 미저장 작업을 확인한 뒤 전용 실행기로 다시 연결하세요.' }
+                '^NEIS_EXTENSION_REQUIRED$' { $message = '나이스에 로그인 연장 안내가 떠 있습니다. 전용 창에서 연장 여부를 확인하세요.' }
+                '^MANUAL_CONTROL$' { $message = '직접 조작 중인 전용 창을 유지했습니다. 작업을 마친 뒤 연결을 확인하세요.' }
                 '^AUTH_NOT_CONFIRMED$' { $message = '인증을 시도했지만 완료를 확인하지 못했습니다. 암호를 다시 보내지 않았습니다. 인증 프로그램과 암호를 확인하세요.' }
                 '^PORTAL_ONLY$' { $message = '업무포털이 이미 열려 있습니다. 업무포털에서 나이스를 열어 연결을 확인하세요.' }
                 '^SESSION_NOT_READY$' { $message = '로그인 후 나이스 화면이 아직 준비되지 않았습니다. 열려 있는 전용 창을 확인하세요.' }

@@ -287,26 +287,43 @@ async function openMainDisplaySession({portalOnly=false}={}){
         await verifyOrigin();
         const neisLink=()=>portal.locator('a.menuBtn').filter({hasText:/^나이스$/});
         if(await neisLink().count()!==1){
-          mark('certificate');const modal=visible(portal.locator('#kc_dialog_default'));
-          if(await modal.count()!==1){
-            mark('portal-ready-wait');
-            await require('./portal-login.cjs').preparePortalLogin(portal,{clickLogin:true});
-            mark('certificate-modal-wait');
-            await modal.waitFor({state:'visible',timeout:8000});
-          }
+          const {preparePortalLogin,waitForCertificateDialog}=require('./portal-login.cjs');
+          mark('portal-ready-wait');
+          await preparePortalLogin(portal,{clickLogin:true,verifyOrigin});
+          mark('certificate-modal-wait');
+          await waitForCertificateDialog(portal,{verifyOrigin});
+          const modal=visible(portal.locator('#kc_dialog_default'));
           const disk=visible(portal.locator('#kc_cert_position .kc-cert-hdk button'));
-          if(await disk.count()===1){mark('certificate-disk-click');await disk.click({timeout:3000});}
+          const rows=visible(portal.locator('#kc_cert_list tbody tr'));
+          try{await disk.or(rows).first().waitFor({state:'visible',timeout:3000});}
+          catch{fail('CERT_CLIENT_NOT_READY');}
+          await verifyOrigin();
+          await one(modal,'CERT_MODAL_NOT_UNIQUE');
+          const disks=await disk.count();
+          if(disks>1)fail('CERT_DISK_NOT_UNIQUE');
+          if(disks===1){
+            mark('certificate-disk-click');
+            try{await disk.click({timeout:3000});}
+            catch{fail('CERT_CLIENT_NOT_READY');}
+          }
           mark('certificate-row-wait');
           const row=await certificateRow(portal,owner,profile.certificate);
           mark('certificate-row-click');
           await row.click({timeout:3000});
           mark('certificate-password-ready');
           const field=visible(portal.locator('#kc_content_default input[name="certPassword"]'));
-          await one(field,'CERT_PASSWORD_INPUT_BLOCKED');
-          if(await field.getAttribute('type')!=='password'||!await field.isEditable())fail('CERT_PASSWORD_INPUT_BLOCKED');
-          const confirm=await one(visible(portal.locator('#kc_dialog_default .kc-buttons-layout button.kc-btn-blue')),'CERT_CONFIRM_NOT_UNIQUE');
+          try{await field.first().waitFor({state:'visible',timeout:2000});}
+          catch{fail('CERT_PASSWORD_INPUT_BLOCKED');}
+          const confirm=visible(portal.locator('#kc_dialog_default .kc-buttons-layout button.kc-btn-blue'));
+          try{await field.click({trial:true,timeout:2000});}
+          catch{fail('CERT_PASSWORD_INPUT_BLOCKED');}
           await checkpoint();
           await verifyOrigin();
+          await one(modal,'CERT_MODAL_NOT_UNIQUE');
+          await one(confirm,'CERT_CONFIRM_NOT_UNIQUE');
+          await one(field,'CERT_PASSWORD_INPUT_BLOCKED');
+          if(await field.getAttribute('type')!=='password'||!await field.isEditable())fail('CERT_PASSWORD_INPUT_BLOCKED');
+          if(new URL(portal.url()).origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
           mark('password');
           secret=repo('./scripts/login-secret.cjs').readSecret();
           secretRead=true;

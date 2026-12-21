@@ -4,9 +4,12 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 from xml.dom import minidom
 import zipfile
 
@@ -181,6 +184,37 @@ def edit(files, items, docs, rows, plan, digest):
     return data, dict(replaced=counts, cells=len(found), verified=True)
 
 
+def read_hwp(source):
+    """Convert only a copy. Keep the original digest separate from the temporary package."""
+    require(sys.platform == 'win32', 'HANCOM_CONVERTER_REQUIRED')
+    script = Path(__file__).resolve().with_name('convert-hanword.ps1')
+    shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    require(script.is_file() and shell.is_file(), 'HANCOM_RUNTIME_MISSING')
+    with tempfile.TemporaryDirectory(prefix='gwork-hwp-') as folder:
+        output = Path(folder) / 'inspect.hwpx'
+        try:
+            proc = subprocess.run(
+                [str(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                 '-File', str(script), '-InputFile', str(source.absolute()), '-OutputFile', str(output)],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=115,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        except subprocess.TimeoutExpired:
+            raise ValueError('HANCOM_CONVERSION_TIMEOUT') from None
+        if proc.returncode:
+            for code in ('HANCOM_CONVERTER_REQUIRED', 'HANCOM_CONVERSION_TIMEOUT',
+                         'UNSAFE_DOCUMENT_FOLDER', 'UNSAFE_INPUT_FILE', 'INPUT_COPY_CHANGED'):
+                if code.encode() in proc.stderr:
+                    raise ValueError(code)
+            raise ValueError('HANCOM_CONVERSION_FAILED')
+        require(output.is_file() and output.stat().st_size <= 64*M, 'HANCOM_OUTPUT_INVALID')
+        data = output.read_bytes()
+        receipt = json.loads(proc.stdout.decode('utf-8-sig'))
+        require(receipt.get('ok') is True and receipt.get('verified') == 'package_xml'
+                and receipt.get('sha256','').lower() == hashlib.sha256(data).hexdigest(),
+                'HANCOM_OUTPUT_INVALID')
+        return data
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command',required=True)
@@ -194,9 +228,14 @@ def main():
         cmd.add_argument('source',type=Path)
     write.add_argument('output',type=Path)
     args = parser.parse_args()
-    require(args.source.suffix.lower()=='.hwpx' and args.source.stat().st_size<=64*M,'INPUT_REQUIRED')
+    suffix = args.source.suffix.lower()
+    require(suffix in ('.hwpx','.hwp') and args.source.is_file() and args.source.stat().st_size<=64*M,'INPUT_REQUIRED')
+    require(suffix!='.hwp' or args.command=='inspect','HWP_EDIT_REQUIRES_COPY')
     data = args.source.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
+    if suffix == '.hwp':
+        data = read_hwp(args.source)
+        require(hashlib.sha256(args.source.read_bytes()).hexdigest()==digest,'SOURCE_CHANGED')
     files, items = unpack(data)
     docs, rows = records(files)
     if args.command == 'inspect':
@@ -231,5 +270,12 @@ if __name__ == '__main__':
         code = 'OUTPUT_EXISTS' if isinstance(error,FileExistsError) else 'INVALID_PACKAGE_OR_INPUT'
         if type(error) is ValueError and re.fullmatch('[A-Z_]+',str(error)):
             code = str(error)
-        print(json.dumps(dict(ok=False,code=code)))
+        hints = {
+            'HANCOM_CONVERTER_REQUIRED':'./scripts/setup-hancom.ps1',
+            'HANCOM_RUNTIME_MISSING':'./scripts/setup-runtime.ps1 -Check',
+            'HWP_EDIT_REQUIRES_COPY':'./scripts/convert-hanword.ps1 -InputFile <source.hwp> -OutputFile <copy.hwpx>',
+            'HANCOM_CONVERSION_FAILED':'Check the source format, password protection and Hancom converter.',
+            'HANCOM_CONVERSION_TIMEOUT':'Check for a Hancom prompt before retrying.',
+        }
+        print(json.dumps(dict(ok=False,code=code,**({'hint':hints[code]} if code in hints else {}))))
         sys.exit(1)
