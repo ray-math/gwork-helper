@@ -5,6 +5,25 @@ $env:NODE_USE_SYSTEM_CA='1'
 $env:NEIS_POWERSHELL_EXE = (Get-Process -Id $PID).Path
 $root = Split-Path $PSScriptRoot -Parent
 $runtime = Join-Path $PSScriptRoot 'setup-runtime.ps1'
+function Invoke-SetupWorker([string]$scriptFile) {
+    # Do not block the UI thread while the package manager is running.
+    $worker = [PowerShell]::Create()
+    try {
+        $null=$worker.AddScript('param($file,$dir) $ErrorActionPreference="Stop"; Set-Location -LiteralPath $dir; & $file').AddArgument($scriptFile).AddArgument($root)
+        $job=$worker.BeginInvoke()
+        while (!$job.IsCompleted) {
+            if ($showProgress) {
+                $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::Background)
+                if (!$window.IsVisible) { $worker.Stop(); exit 2 }
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        $null=$worker.EndInvoke($job)
+        # setup-runtime throws on failure. A recovered native probe may have written stderr.
+    } finally {
+        $worker.Dispose()
+    }
+}
 Set-Location -LiteralPath $root
 try {
     $edge = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA) |
@@ -18,31 +37,14 @@ try {
  <StackPanel Margin="26,20">
   <TextBlock Foreground="#086D76" FontSize="15" FontWeight="Bold">Gwork   ✦</TextBlock>
   <TextBlock Margin="0,9,0,6" FontSize="17" FontWeight="SemiBold">필요한 프로그램을 준비하고 있습니다</TextBlock>
-  <TextBlock Foreground="#42566B">실행 환경을 점검하고 누락되거나 손상된 구성 요소를 복구합니다.</TextBlock>
+  <TextBlock Name="Detail" Foreground="#42566B">실행 환경을 점검하고 누락되거나 손상된 구성 요소를 복구합니다.</TextBlock>
   <ProgressBar Margin="0,17,0,0" IsIndeterminate="True" Foreground="#068482" Height="4"/>
  </StackPanel>
 </Window>
 '@)
         $window.Show()
     }
-    # Do not block the UI thread while the package manager is running.
-    $worker = [PowerShell]::Create()
-    try {
-        $null=$worker.AddScript('param($file,$dir) Set-Location -LiteralPath $dir; & $file').AddArgument($runtime).AddArgument($root)
-        $job=$worker.BeginInvoke()
-        while (!$job.IsCompleted) {
-            if ($showProgress) {
-                $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::Background)
-                if (!$window.IsVisible) { $worker.Stop(); exit 2 }
-            }
-            Start-Sleep -Milliseconds 100
-        }
-        $null=$worker.EndInvoke($job)
-        # setup-runtime throws on failure. A recovered native probe may have written stderr.
-    } finally {
-        $worker.Dispose()
-        if ($showProgress) { $window.Close() }
-    }
+    try { Invoke-SetupWorker $runtime } catch { if ($showProgress) { $window.Close() }; throw }
     if ($PrepareOnly) {
         & $runtime -Check
         if (Test-Path -LiteralPath (Join-Path $root 'private\profile.json')) {
@@ -56,6 +58,16 @@ try {
     try {
         try { $locked=$mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked=$true }
         if (!$locked) { Write-Output 'SETUP_IN_PROGRESS'; exit 4 }
+        try {
+            if ($showProgress) { $window.FindName('Detail').Text='한컴 HWPX 변환기를 확인하고 없으면 설치합니다.' }
+            Invoke-SetupWorker (Join-Path $PSScriptRoot 'setup-hancom.ps1')
+        }
+        catch {
+            Add-Type -AssemblyName PresentationFramework
+            $reason=$_.Exception.GetBaseException().Message
+            [void][Windows.MessageBox]::Show("한컴 HWPX 변환기를 준비하지 못했습니다. 나이스 설정은 계속합니다. HWP 변환이 필요하면 설치를 다시 실행하세요.`n$reason",'Gwork 설치 확인','OK','Warning')
+        }
+        finally { if ($showProgress) { $window.Close() } }
         & (Join-Path $PSScriptRoot 'setup-neis.ps1') -Wizard
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }

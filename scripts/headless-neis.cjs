@@ -448,6 +448,9 @@ function guide(r,command,args=[]){
   const codes=[r.code,r.neis?.code,r.portal?.code,r.edufine?.code,...(Array.isArray(r.results)?r.results.map(x=>x?.code):[])];
   if(codes.includes('PORTAL_HOME_CLOSED'))return suggest('login','포털 홈만 닫혔다. 로그인 허용 범위에서 portal --input=-에 {"op":"restoreLogin"}을 한 번 보내고 작업 탭은 유지한다.');
   if(codes.includes('PORTAL_LOGIN_EXPIRED'))return suggest('login','업무포털 자동 로그아웃. 로그인 허용 범위에서 portal --input=-에 {"op":"restoreLogin"}을 한 번 보내고 실패한 조회만 재개한다. 기존 창은 닫지 않는다.');
+  if(codes.includes('NEIS_SESSION_EXPIRED'))return suggest('status','나이스 만료 안내가 확인됐다. 기존 작업의 저장 여부를 대조하고 입력은 반복하지 않는다.');
+  if(codes.includes('NEIS_EXTENSION_REQUIRED'))return suggest('inspect','나이스 접속 연장 안내가 열려 있다. 사용자의 선택을 기다린다.');
+  if(codes.includes('TAB_NOT_READY'))return suggest('status','portal --input=-에 {"op":"neisAccess"}를 보내 나이스 만료와 로딩을 구분한다. 같은 연결을 반복하지 않는다.');
   if(codes.includes('HOST_UPDATE_REQUIRED'))return suggest('status','현재 실행기는 이전 버전이다. 열린 작업을 보존하고 다음 전용 창 시작 때 적용한다.');
   if(command==='edufine'&&Array.isArray(r.results))return suggest('inspect','성공한 탭의 결과를 보존하고 실패·미확인 탭만 현재 위치를 대조한다.');
   if(codes.includes('PORTAL_LINK_OBSCURED'))return suggest('inspect','포털에서 K-에듀파인 메뉴를 가린 안내를 확인한다.');

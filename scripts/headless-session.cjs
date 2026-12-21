@@ -171,6 +171,17 @@ async function enterNeis(context,source){
   return main;
 }
 
+async function portalOrigin(page){
+  let url=new URL(page.url());
+  if(url.origin==='https://idp1-gwe.neis.go.kr:9443'&&
+      ['/Login_Server/validation.jsp','/Login_Server/generateFP.jsp'].includes(url.pathname)){
+    await page.waitForURL(u=>u.origin===PORTAL,{waitUntil:'domcontentloaded',timeout:8000})
+      .catch(()=>fail('UNEXPECTED_LOGIN_ORIGIN'));
+    url=new URL(page.url());
+  }
+  if(url.origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
+  return url;
+}
 async function reopenPortal(session,authenticate,disconnected){
   const {context}=session;
   const anchor=context.pages().find(p=>!p.isClosed());
@@ -183,11 +194,21 @@ async function reopenPortal(session,authenticate,disconnected){
   try{
     await page.goto(home,{waitUntil:'domcontentloaded',timeout:12000});
     await check();
-    const url=new URL(page.url());
-    if(url.origin!==PORTAL)fail('UNEXPECTED_LOGIN_ORIGIN');
+    const url=await portalOrigin(page);
+    await check();
     const expired=url.pathname.startsWith('/bpm_lgn_')||
       await page.getByRole('dialog').filter({hasText:/정보보호를 위해 업무포털을 로그아웃하였습니다/}).isVisible();
-    if(expired)await authenticate(page,check);
+    if(expired){
+      if(authenticate)await authenticate(page,check);
+      else{
+        // Use the session's existing login routine in a separate temporary page.
+        const anchor=Object.create(session);
+        anchor.portal=page;
+        await anchor.restorePortal(check);
+        await check();
+        await page.goto(home,{waitUntil:'domcontentloaded',timeout:12000});
+      }
+    }
     await check();
     if(page.url().split('#')[0]!==home)fail('PORTAL_HOME_UNAVAILABLE');
     await page.locator('a.menuBtn').filter({hasText:/^나이스$/}).first().waitFor({state:'visible',timeout:6000});
@@ -312,7 +333,7 @@ async function openMainDisplaySession({portalOnly=false}={}){
     timings.entryMs=Date.now()-started;
     return {
       browser,context,main,portal,timings,authAttempted,secretRead,localNetworkAccessGranted,close:closeBrowser,
-      reopenPortal(disconnected){return reopenPortal(this,authenticate,disconnected);},
+      reopenPortal(disconnected){return reopenPortal(this,null,disconnected);},
       async restorePortal(checkpoint){
         const temp=await backgroundPage(context,this.portal);
         try{

@@ -11,6 +11,9 @@
 | NO_SHARED_SESSION | 실제 업무가 있을 때 `./scripts/headless-neis.ps1 connect`로 한 번 연결한다. 로그인 진행 중에는 같은 요청을 반복하지 않는다. |
 | HOST_PERMISSION_REQUIRED | 전송 전 권한 오류에 한해 같은 명령을 호스트 권한으로 한 번 재시도한다. LOCK_UNAVAILABLE이면 잠금을 보존하고 상태를 확인한다. |
 | TASK_EXPIRED | 입력 없이 5분이 지나 회수된 탭이다. lookup 또는 prepare로 현재 상태부터 다시 확인한다. |
+| NEIS_SESSION_EXPIRED | 나이스 접속 종료 안내가 확인됐다. 새 업무를 시작할 때 실행기가 포털 상태를 확인하고 안전한 경우에만 다시 연결한다. 기존 업무는 저장 여부를 확인하고 입력을 자동 반복하지 않는다. |
+| NEIS_EXTENSION_REQUIRED | 접속 연장 여부를 사용자가 선택할 때까지 기다린다. |
+| TAB_DIALOG_BLOCKED, TAB_LOAD_TIMEOUT, TAB_NAVIGATION_TIMEOUT | 일반 확인창, 화면 준비 지연, 페이지 이동 지연을 구분한다. `status`의 `connected`는 실행기 연결이고 `neis`와 `ready`가 나이스 화면 상태다. 기존 실행기에서 TAB_NOT_READY가 나오면 `portal --input=-`에 `{"op":"neisAccess"}`를 보내 주 화면을 확인한다. |
 | SESSION_BUSY, TASK_ACTIVE, TAB_LIMIT | 진행 중인 작업과 탭을 확인한다. 다른 업무는 건드리지 않고 같은 건은 현재 탭에서 이어간다. |
 | MANUAL_CONTROL, VIEW_CHANGED | 직접 입력을 우선한다. 재위임 시 현재 탭과 입력값을 다시 읽는다. 중단된 저장·출력은 자동 반복하지 않는다. |
 | 메뉴·항목을 찾지 못함 | 상위 메뉴가 펼쳐졌는지와 로딩 여부를 확인하고 현재 이름으로 좁혀 찾는다. 매뉴얼의 필요 메뉴가 보이지 않으면 메뉴명과 용도만 알린다. 권한 미부여를 단정하지 않는다. |

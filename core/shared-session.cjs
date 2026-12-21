@@ -1,6 +1,7 @@
 'use strict';
 const net=require('node:net'),fs=require('node:fs'),crypto=require('node:crypto');
 const {observeNavigation,lookupRoute,rememberRoute}=require('../scripts/navigation-history.cjs');
+const {access,waitForTask}=require('./neis-access.cjs');
 const fail=safeCode=>{throw Object.assign(new Error(safeCode),{safeCode});};
 const errorResult=e=>({ok:false,code:e.safeCode||'SESSION_UNAVAILABLE'});
 // Removing only the cache entry leaves every previous adapter and its
@@ -92,12 +93,52 @@ function controller(session,control,config){
   // Keep completed pages out of rotation until their report or loading mask clears.
   const temporary=state=>state==='loading'||state==='dialog';
   const pending=new Map();
+  let restoring;
+  async function refreshAccess(disconnected){
+    if(!session.openNeis)fail('NEIS_SESSION_EXPIRED');
+    if(services.size||readers.size||lanes.size||connecting)fail('SESSION_BUSY');
+    services.add('login');
+    try{
+      const check=async()=>{
+        if(disconnected())fail('SESSION_CONNECTION_LOST');
+        if(await control.state()!=='idle')fail('MANUAL_CONTROL');
+      };
+      await check();
+      let portal=session.portal;
+      if(!portal)fail('PORTAL_HOME_CLOSED');
+      if(portal.isClosed()){
+        const homes=session.context.pages().filter(p=>!p.isClosed()&&p.url().split('#')[0]==='https://gwe.eduptl.kr/bpm_man_mn00_001.do');
+        if(homes.length>1)fail('PORTAL_PAGE_REQUIRED');
+        if(homes.length)session.portal=homes[0];
+        else{
+          if(!session.reopenPortal)fail('PORTAL_HOME_CLOSED');
+          await session.reopenPortal(disconnected);
+        }
+        await check();
+        portal=session.portal;
+        if(!portal||portal.isClosed())fail('PORTAL_HOME_CLOSED');
+      }
+      const guard=await require('./takeover.cjs').installTakeover(portal);
+      if(await guard.state()!=='idle')fail('PORTAL_WORK_ACTIVE');
+      try{await require('../services/portal/session.cjs').checkPortalLogin(portal);}
+      catch(e){
+        if(e.safeCode!=='PORTAL_LOGIN_EXPIRED')throw e;
+        const result=await require('../scripts/portal-actions.cjs').run(session,'portal',{op:'restoreLogin'},
+          {exclusiveRestore:true,disconnected});
+        if(!result?.restored)fail(result?.code||'PORTAL_LOGIN_EXPIRED');
+      }
+      await check();
+      await ensureMain();
+      if(await access(session.main)!=='ready')fail('SESSION_NOT_READY');
+    }finally{services.delete('login');}
+  }
   function defer(page,guard,delay=300){
     if(!available(page)||pending.has(page))return;
     const timer=setTimeout(async()=>{
       pending.delete(page);
       if(!available(page))return;
       const state=await guard.canRetire();
+      if(state==='dialog'&&await access(page).catch(()=>'closed')==='expired')return;
       if(temporary(state))defer(page,guard,Math.min(delay*3,5000));
       else if(state==='idle')await release({page,guard},true);
     },delay);
@@ -223,6 +264,17 @@ function controller(session,control,config){
     opening.add(id);
     let page,recycled=false,warm=false,loaded=Date.now();
     try{
+      const anchor=session.main;
+      const state=await access(anchor);
+      const restore=async()=>{
+        if(request?.modify)fail('NEIS_SESSION_EXPIRED');
+        if(anchor===session.main)restoring??=refreshAccess(disconnected).finally(()=>{restoring=null;});
+        if(restoring)await restoring;
+        if(disconnected())fail('SESSION_CONNECTION_LOST');
+      };
+      if(state==='expired')await restore();
+      else if(restoring)await restoring;
+      if(state==='expiryPrompt'&&anchor===session.main)fail('NEIS_EXTENSION_REQUIRED');
       const u=new URL(session.main.url());
       if(u.origin!=='https://gwe.neis.go.kr'||u.pathname!=='/jsp/main.jsp'||disconnected())fail('SESSION_NOT_READY');
       const navigation={waitUntil:'domcontentloaded',timeout:12000};
@@ -260,7 +312,15 @@ function controller(session,control,config){
         await page.goto(u.origin+u.pathname,navigation);
       }
       if(new URL(page.url()).origin!==u.origin||new URL(page.url()).pathname!==u.pathname)fail('TAB_LOGIN_REQUIRED');
-      await page.getByRole('button',{name:'로그아웃',exact:true}).first().waitFor({timeout:6000});
+      try{await waitForTask(page);}
+      catch(e){
+        // Only an unassigned, newly opened page can retry navigation. No work has run yet.
+        if(e.safeCode!=='NEIS_SESSION_EXPIRED'||state==='expired'||recycled)throw e;
+        await restore();
+        if(!available(page)||await access(page)!=='expired')fail('VIEW_CHANGED');
+        await page.goto(taskUrl,navigation);
+        await waitForTask(page);
+      }
       if(disconnected())fail('SESSION_CONNECTION_LOST');
       const guard=await require('./takeover.cjs').installTakeover(page);
       const lane={page,guard,managed,running:0,topic:topic||'_default',edited:false,conditions:input.conditions,loaded};
@@ -290,7 +350,7 @@ function controller(session,control,config){
         if(!recycled)await page.close().catch(()=>{});
         else defer(page,await require('./takeover.cjs').installTakeover(page));
       }
-      fail(e.safeCode||'TAB_NOT_READY');
+      fail(e.safeCode||(e.name==='TimeoutError'?'TAB_NAVIGATION_TIMEOUT':'TAB_NOT_READY'));
     }finally{opening.delete(id);}
   };
 }
@@ -360,14 +420,20 @@ function pageController(session,control,{root,runId,outputDir,topic,warm}){
     if(command==='pause'){await control.pause();return {ok:true,state:'paused'};}
     const started=performance.now();
     if(command==='status'){
+      const neis=await access(page);
+      if(neis==='expired'||neis==='expiryPrompt')
+        return {ok:true,connected:true,state:await control.state(),neis,ready:false};
       await ready();
       const state=await control.state();
-      return {ok:true,connected:true,state,...(state==='paused'&&control.reason?{reason:await control.reason()}:{})};
+      return {ok:true,connected:true,state,neis:neis==='loading'?'ready':neis,ready:neis!=='dialog'&&state==='idle',...(state==='paused'&&control.reason?{reason:await control.reason()}:{})};
     }
     if(busy)fail('SESSION_BUSY');
     busy=true;
     try{
-      if(command!=='finish')await ready();
+      if(command!=='finish'){
+        if(await access(page)==='expired')fail('NEIS_SESSION_EXPIRED');
+        await ready();
+      }
       if(command==='resume'){await control.resume();return {ok:true,state:await control.state()};}
       if(topic&&command==='finish'){
         const state=await control.finishTask();

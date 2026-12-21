@@ -51,6 +51,7 @@ async function quietDownloads({context,portal,main},show=false){
     if(page&&!page.isClosed()&&(page.url()===url||page.url().startsWith('about:blank#')))await page.close().catch(()=>{});
   }
 }
+const accessRequest=x=>x?.op==='neisAccess'&&Object.keys(x).length===1;
 const restoreRequest=x=>x?.op==='restoreLogin'&&Object.keys(x).length===1;
 async function restoreLogin(session,{disconnected=()=>false,exclusiveRestore}={}){
   let page=session.portal;
@@ -92,7 +93,7 @@ async function restoreLogin(session,{disconnected=()=>false,exclusiveRestore}={}
 const quietRequest=x=>['quietDownloads','showDownloadMenu'].includes(x?.op)&&Object.keys(x).length===1;
 module.exports={...adapter,showHome,quietDownloads,
   validate(x){
-    if(quietRequest(x)||restoreRequest(x))return x;
+    if(quietRequest(x)||restoreRequest(x)||accessRequest(x))return x;
     if(x?.pages!==undefined){
       const {pages,...base}=x;
       if(!['inspect','bulk','brief','menus','rows'].includes(base.op)||base.page!==undefined||
@@ -105,6 +106,10 @@ module.exports={...adapter,showHome,quietDownloads,
     return adapter.validate(x);
   },
   run(session,command,input,options){
+  if(command==='portal'&&accessRequest(input)){
+    const {access}=require('../core/neis-access.cjs');
+    return access(session.main).then(neis=>({ok:true,neis}));
+  }
   if(input?.pages!==undefined)return {ok:false,code:'HOST_UPDATE_REQUIRED'};
   if(command==='portal'&&restoreRequest(input))return restoreLogin(session,options);
   if(command==='portal'&&quietRequest(input))return quietDownloads(session,input.op==='showDownloadMenu');

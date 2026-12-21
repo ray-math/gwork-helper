@@ -88,8 +88,10 @@ $scratch=Join-Path ([IO.Path]::GetDirectoryName($output)) ('.gwork-'+[guid]::New
 $copy=Join-Path $scratch 'source.hwp'
 $candidate=Join-Path $scratch 'converted.hwpx'
 $lock=[IO.File]::OpenRead($source)
+$created=$false
 try{
-    [void][IO.Directory]::CreateDirectory($scratch)
+    [void](New-Item -Path $scratch -ItemType Directory)
+    $created=$true
     $hash=Get-DocumentDigest $source
     [IO.File]::Copy($source,$copy)
     if((Get-DocumentDigest $copy) -ne $hash){throw 'INPUT_COPY_CHANGED'}
@@ -100,9 +102,20 @@ try{
     $digest=Get-DocumentDigest $candidate
     [IO.File]::Move($candidate,$output)
     if((Get-DocumentDigest $output) -ne $digest){throw 'OUTPUT_CHANGED'}
-    @{ok=$true;sha256=$digest;verified='package_xml'}|ConvertTo-Json -Compress
 }finally{
     $lock.Dispose()
-    foreach($f in $copy,$candidate){if([IO.File]::Exists($f)){[IO.File]::Delete($f)}}
-    if([IO.Directory]::Exists($scratch) -and ![IO.Directory]::GetFileSystemEntries($scratch).Length){[IO.Directory]::Delete($scratch)}
+    if($created -and [IO.Directory]::Exists($scratch)){
+        if([IO.File]::GetAttributes($scratch) -band [IO.FileAttributes]::ReparsePoint){throw 'UNSAFE_CONVERSION_FOLDER'}
+        foreach($f in [IO.Directory]::GetFiles($scratch)){
+            if([IO.Path]::GetFileName($f) -notmatch '\A(source\.hwp|converted\.hwpx|OWPMLConverterLib\.dll|OXM[0-9a-f]{1,4}\.tmp)\z'){continue}
+            $attributes=[IO.File]::GetAttributes($f)
+            if($attributes -band [IO.FileAttributes]::ReparsePoint){continue}
+            if($attributes -band [IO.FileAttributes]::ReadOnly){
+                [IO.File]::SetAttributes($f,($attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))
+            }
+            [IO.File]::Delete($f)
+        }
+        if(![IO.Directory]::GetFileSystemEntries($scratch).Length){[IO.Directory]::Delete($scratch)}
+    }
 }
+@{ok=$true;sha256=$digest;verified='package_xml'}|ConvertTo-Json -Compress
