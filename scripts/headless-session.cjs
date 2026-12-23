@@ -268,7 +268,6 @@ async function openMainDisplaySession({portalOnly=false}={}){
     const downloads=await browser.newBrowserCDPSession();
     const ids=profileDir?[]:(await downloads.send('Target.getBrowserContexts')).browserContextIds;
     await require('../core/native-downloads.cjs').enable(context,downloads,ids[0]);
-    await setWindowState(context,portal,'minimized');
     if(profileDir)await require('./portal-actions.cjs').quietDownloads({context,portal},true);
     async function authenticate(portal,checkpoint=async()=>{}){
       try{
@@ -339,6 +338,10 @@ async function openMainDisplaySession({portalOnly=false}={}){
         }
       }finally{secret='';}
     }
+    // A minimized Edge window can suspend rendering while the login button
+    // is visible in the DOM. Playwright needs rendering frames to check that
+    // the login and certificate controls are stable before clicking them.
+    await setWindowState(context,portal,'normal');
     await authenticate(portal);
     timings.loginMs=Date.now()-started;
     mark(portalOnly?'portal-ready':'neis-link');
@@ -347,6 +350,7 @@ async function openMainDisplaySession({portalOnly=false}={}){
       if(portal.url().split('#')[0]!==PORTAL+'/bpm_man_mn00_001.do')fail('PORTAL_HOME_UNAVAILABLE');
     }
     const main=portalOnly?null:await enterNeis(context,portal);
+    await setWindowState(context,portal,'minimized');
     timings.entryMs=Date.now()-started;
     return {
       browser,context,main,portal,timings,authAttempted,secretRead,localNetworkAccessGranted,close:closeBrowser,

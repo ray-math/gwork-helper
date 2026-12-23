@@ -4,7 +4,8 @@
 
 | 상황 | 다음 단계 |
 |---|---|
-| CERT_CLIENT_NOT_READY · PORTAL_LOGIN_BLOCKED · PORTAL_LOADING_TIMEOUT | 알려진 공지와 지연된 인증창은 실행기가 먼저 확인한다. 오류가 남으면 hint에 따라 인증 프로그램, 네트워크, 권한 요청을 구분한다. 로그인 버튼을 반복해서 누르지 않는다. |
+| PORTAL_LOGIN_BLOCKED | 먼저 `status`로 전용 세션이 연결됐는지 확인합니다. 0.3.3부터 최초 로그인과 나이스 진입이 끝날 때까지 전용 Edge 창을 복원 상태로 유지합니다. 이전 버전에서 같은 오류가 반복되면 업데이트하세요. 업데이트 후에도 막히면 포털 공지나 인증 프로그램 안내가 떠 있는지 확인하세요. 로그인 버튼을 반복해서 누르지 않습니다. |
+| CERT_CLIENT_NOT_READY · PORTAL_LOADING_TIMEOUT | 알려진 공지와 지연된 인증창은 실행기가 먼저 확인합니다. 오류가 남으면 hint에 따라 인증 프로그램, 네트워크, 권한 요청을 구분합니다. |
 | CERT_PASSWORD_INPUT_BLOCKED · AUTH_NOT_CONFIRMED | 암호를 다시 입력하지 않는다. 전용 창의 보안 안내와 실제 연결 상태를 먼저 확인한다. |
 | 예전 HWP 서류를 읽지 못함 | [한글 읽기](hanword.md)에서 호스트 inspect로 확인한다. 변환기 누락과 문서 자체의 변환 실패를 구분하고 읽을 수 있는 자료부터 활용한다. |
 | SETUP_IN_PROGRESS | 이미 열린 설치 창을 기다린다. 완료 후 연결된 세션에서 원래 조회만 계속한다. |

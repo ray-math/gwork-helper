@@ -1,7 +1,7 @@
 {
-  "version": "0.3.2",
+  "version": "0.3.3",
   "files": {
-    "package.json": "a3127819ecf91eb69802d26e09d8d1a2cfe66c4d14c54ea1e25cf931a8c7f1b0",
+    "package.json": "f1ab6ba88e641a191a5bd83282de111b3e330b8dc2b97929087d3c5472931a53",
     "CLAUDE.md": "a74020b83d779c471aeb4fdee9d293a5cfebe2382b79d30ed05d87687fb5967a",
     "gwork-helper.cmd": "ba0277728f1d16335baf6a6473fbbf26b13ef98ce5759f00db884dce9de26a99",
     "scripts/action-permission.cjs": "0acf2cb6662c1ce9a312f490e102fcc65d79cd005cc213df9801b5d5a9b1293f",
@@ -19,7 +19,7 @@
     "scripts/convert-hanword.ps1": "b3db1bd38db7fee092c4881b8c5a4a969eb9709939f0a4ab5742f31a43f9da3d",
     "scripts/setup-hancom.ps1": "f2bdf850aa0206f0ef48f3b135458d54015b8ed68197659f2287e2a706db1184",
     "scripts/setup-runtime.ps1": "64b69049400291216fd25107a62e4d190e8bfc526889e2f569b57cddd24cf74f",
-    "scripts/setup-ui.ps1": "4f456036fba2894b44e22179002f94b4f8c79d42f7a168c7b3d1fd5e7cceb8bf",
+    "scripts/setup-ui.ps1": "e835516704084c7cbe73f03ba0cc7bffda5568fd9c05c4e4a47f2c0796b731c7",
     "scripts/setup-cert.ps1": "e3ce635520e6cca2aa57399d6c262d82c51930a9a433a3312fabddeeb85a744d",
     "scripts/setup-check.cjs": "7f611cd8614234925d7b753c016299e2c9e606ec341eb4a73192cfdb702d85ef",
     "scripts/install-gwork.ps1": "82fee3c82ca558a37502ca05560fcd1ac1693c3d2f4cd133250287290245bce1",
@@ -37,7 +37,7 @@
     "scripts/gwe-talk.cjs": "859f6a0bae13de4239a47cece41a63412477887b923f1deed934d214d084d820",
     "scripts/headless-neis.cjs": "d964336a0056cc2ea83a1da4fa75a4e53373e6a2f11a1b82255b469c309f27d1",
     "scripts/headless-neis.ps1": "ec28c28fc41efa0f8d7c7bf5d39176f796e67cbeade6fd9b09bdb8a2990e8ba6",
-    "scripts/headless-session.cjs": "0c4ddfa46d6248231e8fd70ff83a4f887268e83a6bfd431afea5c9e9180160d0",
+    "scripts/headless-session.cjs": "5cb92e39f4c60526a4c3f5a8ab6eb0349cca7ea374149310f4999bcdafcbc0bb",
     "scripts/install-neis-skill.ps1": "927b8b151f6cbb9a606764936b6966d05c01923e04815f81936e44e2503bac36",
     "scripts/launch-host.cjs": "46b07f21a3ef3cabc9ef1fdf824a6206d7ffc26f39a48f1f41ca60b0ee790795",
     "scripts/login-secret.cjs": "cdf0eb3dfbb6dbed7b1b21a0ceac961c7392088114f3276ee808cb86a287e8f8",
@@ -107,7 +107,7 @@
     "specs/learning.md": "1f569beffb23086a9888e35df497bda15cd2d8a748011ea008c55af985a54e3f",
     "pnpm-lock.yaml": "2d232890331a2393dca5384ad1ca266fec7bc94d3941db8bef7b80fe3e06fff0",
     "AGENTS.md": "4250ed72d73fa5eac6a4928be98c2b268e6f53f31a2adf44fcafb30d7061cc1c",
-    "USER_GUIDE.md": "c866fb86c6cc1e8d82e7e7d23f7c4566bad566c3276d2fa1ee185dc780a3e618",
+    "USER_GUIDE.md": "83e605cc704eca4ddb41538abb1dfdb8796a51ab036a2f6eb5eee4ee7a2fdda2",
     "skills/neis-service-navigation/SKILL.md": "5acc4790d439ebb012e71d11ef23f7840cf7bf6616307a8de906ce4fb4f1c3eb",
     "specs/README.md": "ef2fa767822676fd47ac60d9e9c35731774b873b8ac7247d5cbc7ae9be854529",
     "specs/actions.md": "6d0007d4bb2dcb098eb49049abbf541fcd94c0e14806c131cc94e7ec0b31028a",
@@ -115,6 +115,6 @@
     "specs/service-notes.md": "ef4c3ce5e281dede4fa5b5bb6a412cde84cca89f719787dd386f42bc8dc64613",
     "specs/travel.md": "7852d94e511384c896259648484a1c84f283a743c42a25a06e42c990d176f438",
     "specs/setup.md": "cc5e422053af6642103c9634c4cb213570335124f5ae60ef5d35db9eb17dc2e2",
-    "specs/recovery.md": "888d26896ad04e8963ba37dbd84a9936bbeef645fa6711151213fe4a66dafb43"
+    "specs/recovery.md": "4cc77d29c5c5de4f3dbe4ef480b94c7ee2894f575eeb5a6e72cb54dfd719138e"
   }
 }
