@@ -16,7 +16,7 @@
 | HOST_PERMISSION_REQUIRED | 전송 전 권한 오류에 한해 같은 명령을 호스트 권한으로 한 번 재시도한다. LOCK_UNAVAILABLE이면 잠금을 보존하고 상태를 확인한다. |
 | TASK_EXPIRED | 입력 없이 5분이 지나 회수된 탭이다. lookup 또는 prepare로 현재 상태부터 다시 확인한다. |
 | NEIS_SESSION_EXPIRED | 나이스 접속 종료 안내가 확인됐다. 새 업무를 시작할 때 실행기가 포털 상태를 확인하고 안전한 경우에만 다시 연결한다. 기존 업무는 저장 여부를 확인하고 입력을 자동 반복하지 않는다. |
-| NEIS_EXTENSION_REQUIRED | 접속 연장 여부를 사용자가 선택할 때까지 기다린다. |
+| NEIS_EXTENSION_REQUIRED | 자동 접속 연장이 꺼져 있거나 실행기가 연장을 확인하지 못했다. 나이스의 연장 안내를 직접 확인한다. |
 | TAB_DIALOG_BLOCKED, TAB_LOAD_TIMEOUT, TAB_NAVIGATION_TIMEOUT | 일반 확인창, 화면 준비 지연, 페이지 이동 지연을 구분한다. `status`의 `connected`는 실행기 연결이고 `neis`와 `ready`가 나이스 화면 상태다. 기존 실행기에서 TAB_NOT_READY가 나오면 `portal --input=-`에 `{"op":"neisAccess"}`를 보내 주 화면을 확인한다. |
 | SESSION_BUSY, TASK_ACTIVE, TAB_LIMIT | 진행 중인 작업과 탭을 확인한다. 다른 업무는 건드리지 않고 같은 건은 현재 탭에서 이어간다. |
 | MANUAL_CONTROL, VIEW_CHANGED | 직접 입력을 우선한다. 재위임 시 현재 탭과 입력값을 다시 읽는다. 중단된 저장·출력은 자동 반복하지 않는다. |
@@ -27,6 +27,12 @@
 | 쪽지·첨부를 읽을 수 없음 | 관련 공문이나 로컬 사본을 확인한다. 꼭 필요한 원본만 요청한다. |
 
 자동 접속 실패 시 다른 창의 로그인에 영향을 줄 수 있는 반복 인증을 피한다. 허용 창은 사이트와 용도가 확인된 경우에만 사용자가 판단하도록 한다. [화면 명령](actions.md)과 [확인 기준](README.md)에 따라 검증하지 못한 부분을 구분해 보고한다.
+
+## 나이스 자동 접속 연장
+
+자동 연장을 원하면 설치 폴더의 `my/neis-session.json`에 `{"extendOnRequest":true}`를 저장한다. 파일이 이미 있으면 `extendOnRequest` 항목만 바꾼다. 끄려면 값을 `false`로 바꾼다.
+
+설정하면 요청받은 나이스 작업을 처리하는 도중 공식 연장 안내가 떠 있을 때 실행기가 한 번 연장한다. 직접 조작 중이면 사용자에게 제어권을 둔다. 이미 종료된 세션은 위의 `NEIS_SESSION_EXPIRED` 절차를 따른다.
 
 ## 설치·로그인 점검
 

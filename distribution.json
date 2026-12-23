@@ -1,7 +1,7 @@
 {
-  "version": "0.3.3",
+  "version": "0.3.4",
   "files": {
-    "package.json": "f1ab6ba88e641a191a5bd83282de111b3e330b8dc2b97929087d3c5472931a53",
+    "package.json": "1e7ca668283bc85aaa70dfaab32f899f3e3445d169d74fd4879b40e41a7f2a83",
     "CLAUDE.md": "a74020b83d779c471aeb4fdee9d293a5cfebe2382b79d30ed05d87687fb5967a",
     "gwork-helper.cmd": "ba0277728f1d16335baf6a6473fbbf26b13ef98ce5759f00db884dce9de26a99",
     "scripts/action-permission.cjs": "0acf2cb6662c1ce9a312f490e102fcc65d79cd005cc213df9801b5d5a9b1293f",
@@ -19,7 +19,7 @@
     "scripts/convert-hanword.ps1": "b3db1bd38db7fee092c4881b8c5a4a969eb9709939f0a4ab5742f31a43f9da3d",
     "scripts/setup-hancom.ps1": "f2bdf850aa0206f0ef48f3b135458d54015b8ed68197659f2287e2a706db1184",
     "scripts/setup-runtime.ps1": "64b69049400291216fd25107a62e4d190e8bfc526889e2f569b57cddd24cf74f",
-    "scripts/setup-ui.ps1": "e835516704084c7cbe73f03ba0cc7bffda5568fd9c05c4e4a47f2c0796b731c7",
+    "scripts/setup-ui.ps1": "62e240472df02c2e8bd39f35d8b03384917802c70fbdd48be5dbb331bdecad8e",
     "scripts/setup-cert.ps1": "e3ce635520e6cca2aa57399d6c262d82c51930a9a433a3312fabddeeb85a744d",
     "scripts/setup-check.cjs": "7f611cd8614234925d7b753c016299e2c9e606ec341eb4a73192cfdb702d85ef",
     "scripts/install-gwork.ps1": "82fee3c82ca558a37502ca05560fcd1ac1693c3d2f4cd133250287290245bce1",
@@ -83,9 +83,10 @@
     "services/edufine/bulk.cjs": "bf35a3ed324733b7341fdf52ce89a15e316fb9a525c025cb401da89f4fedaaf8",
     "services/edufine/budget.cjs": "87cdc2b70afa4a1ccb34ae889115327064edf079710f0a97f73d890ab3d3fc22",
     "services/edufine/portal-actions.cjs": "ea4a951b430d1362a0278a34229a64caa90c612ca8350be21a2bd7daa1308862",
-    "services/neis/screen-actions.cjs": "87d1319853b52328b0bb30db60d01d23c8a8a7bbd6b94317a591f14a8ec9600d",
-    "core/shared-session.cjs": "a9186830fc086d62342307c7e77587522f90bdba5ce043c9e65abd655f982d3d",
+    "services/neis/screen-actions.cjs": "f67b509988d7c555af849e7a8dc4385d84dd8db658b97dee941f604c4b390f58",
+    "core/shared-session.cjs": "c58bd4c954285cc16083c9afdab44998e0a9059e001dddac13964ff7d008f169",
     "core/neis-access.cjs": "060373c2b98240c604bb07acac0427fad5faf809b06dccd07f41f301c3edff3b",
+    "core/neis-extension.cjs": "1d69dbd40a511c88a803031b2bb36cc531f6300a3742ef4a2e9bfc12d11c8551",
     "core/takeover.cjs": "bae871865a45f90d7b475a15ffa0e18f0c985e91c4d971479a8b17551540cb88",
     "services/neis/panel.cjs": "dc680aa921965416b5af14cbbf3ae55f7cdc9a0bc6fc2c9a8313d3d5f92e66c3",
     "core/table.cjs": "aad37a79a2298a8990f20898b0cfdcf9b7af459d052b6dec1eaf416f9eff170b",
@@ -107,7 +108,7 @@
     "specs/learning.md": "1f569beffb23086a9888e35df497bda15cd2d8a748011ea008c55af985a54e3f",
     "pnpm-lock.yaml": "2d232890331a2393dca5384ad1ca266fec7bc94d3941db8bef7b80fe3e06fff0",
     "AGENTS.md": "4250ed72d73fa5eac6a4928be98c2b268e6f53f31a2adf44fcafb30d7061cc1c",
-    "USER_GUIDE.md": "83e605cc704eca4ddb41538abb1dfdb8796a51ab036a2f6eb5eee4ee7a2fdda2",
+    "USER_GUIDE.md": "c93f7f56ebc0bcaa5f0588b154725912979db5bd8e3e4f64b370de62c21e008e",
     "skills/neis-service-navigation/SKILL.md": "5acc4790d439ebb012e71d11ef23f7840cf7bf6616307a8de906ce4fb4f1c3eb",
     "specs/README.md": "ef2fa767822676fd47ac60d9e9c35731774b873b8ac7247d5cbc7ae9be854529",
     "specs/actions.md": "6d0007d4bb2dcb098eb49049abbf541fcd94c0e14806c131cc94e7ec0b31028a",
@@ -115,6 +116,6 @@
     "specs/service-notes.md": "ef4c3ce5e281dede4fa5b5bb6a412cde84cca89f719787dd386f42bc8dc64613",
     "specs/travel.md": "7852d94e511384c896259648484a1c84f283a743c42a25a06e42c990d176f438",
     "specs/setup.md": "cc5e422053af6642103c9634c4cb213570335124f5ae60ef5d35db9eb17dc2e2",
-    "specs/recovery.md": "4cc77d29c5c5de4f3dbe4ef480b94c7ee2894f575eeb5a6e72cb54dfd719138e"
+    "specs/recovery.md": "83e09bc999e11c9f7fe6405a989abb321d027296a1fc99f425e3eef296e20876"
   }
 }

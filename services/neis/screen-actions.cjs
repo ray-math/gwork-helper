@@ -33,11 +33,17 @@ const menuOnly = (role,text)=>(navigation.includes(role)||role==='button')&&
   !/취소|전송|발송|요청|제출|처리|저장|삭제|실행/.test(text);
 const unsafe=(role,text)=>/(회수|취소|확인)(하기)?$/.test(text)||
   (forbidden.test(text)&&!report.test(text)&&!menuOnly(role,text));
+const semesterAttendanceLabel='학기별과목출결마감(창의적체험활동제외)';
+const semesterAttendancePattern=/^\s*학기별\s*과목\s*출결\s*마감\s*\(창의적체험활동제외\)\s*$/;
+const semesterAttendanceLink=(step,modify)=>!modify&&step?.op==='click'&&step.role==='link'&&
+  !step.row&&step.within?.role==='tabpanel'&&step.within.name==='선택됨, 과목별출결관리'&&
+  compact(step.name)===semesterAttendanceLabel;
 const permission=require('../../scripts/action-permission.cjs');
 function guardLabel(name,op,role,modify,step) {
   const text=caption(name);
   if(protectedField.test(text)) fail('ACTION_PROTECTED');
   if(!['click','pdf'].includes(op)) return;
+  if(semesterAttendanceLink(step,modify))return;
   if(modify&&step&&permission.eligible(step)){
     permission.requireGrant(step);
     return;
@@ -358,6 +364,9 @@ async function runActions(page,input,options={}){
   }
   if(steps[0].op==='endDisplay')fail('ACTION_INVALID');
   const resume=steps[0].op==='changes';
+  const sessionExtension=require('../../core/neis-extension.cjs');
+  if(options.taskManaged&&options.beforeStep&&input.modify!==true&&!resume&&sessionExtension.enabled())
+    await sessionExtension.extendSession(page,options.beforeStep);
   if(!watch&&!resume)return execute(page,input,options);
   if(!tracked.has(page)){
     page.on('framenavigated',frame=>{if(frame===page.mainFrame())checkpoints.delete(page);});
@@ -403,6 +412,8 @@ function inspectTarget(target,read){
     return {safe:true,actual};
   }
   return {safe:true,tag:el.tagName,title:el.title,aria:el.getAttribute('aria-label'),text:el.innerText?.trim(),
+    panelLink:el.matches('a,[role=link]')&&!el.closest('form,button,input,[role=button],[role=dialog],[role=alertdialog]')&&
+      (!a||/^(?:#[^\s]*|javascript:void\(0\);?)$/i.test(a.getAttribute('href'))),
     fileLink:!!el.closest('a[download]')||/\.(pdf|xlsx?|hwpx?|odt|docx|pptx)$/i.test(el.closest('a[href]')?.pathname||''),
     submit:!!(el.form&&el.type==='submit'),role:el.getAttribute('role')||(['A','AREA'].includes(el.tagName)?'link':'button')};
 }
@@ -504,7 +515,10 @@ async function execute(page,input,{outputDir,beforeStep}={}){
         continue;
       }
       const autoClick=op==='click'&&role===undefined;
-      let target=autoClick?actions.click.map(r=>named(scope,r,name)).reduce((a,b)=>a.or(b)):named(scope,role,name);
+      const semesterLink=semesterAttendanceLink(step,modify);
+      let target=semesterLink?visible(scope.getByRole('link',{name:semesterAttendancePattern}).or(
+        scope.locator('a:not([role]),a[role=link]').filter({hasText:semesterAttendancePattern}))):
+        autoClick?actions.click.map(r=>named(scope,r,name)).reduce((a,b)=>a.or(b)):named(scope,role,name);
       let check=op==='read'?await target.evaluateAll(inspectTarget,true):null;
       if(!check){
         target=await unique(target,autoClick?scope:undefined,name);
@@ -548,10 +562,13 @@ async function execute(page,input,{outputDir,beforeStep}={}){
         }
         const permitted=modify&&permission.eligible(step);
         if(permitted&&(check.role!==role||![check.aria,check.text].some(t=>t&&caption(t)===caption(name))))fail('ACTION_LABEL_MISMATCH');
+        if(semesterLink&&(!check.panelLink||check.role!=='link'||check.submit||
+          ![check.aria,check.text].some(text=>text&&compact(text)===semesterAttendanceLabel)))fail('ACTION_FORBIDDEN');
         const viewer=op==='click'&&name==='조회'&&(role??check.role)==='button'&&
           check.text?.trim()==='조회'&&check.aria?.trim()==='조회'&&check.title==='외부 뷰어 실행(새 창)'&&!check.submit;
         for(const text of [viewer?'':check.title,check.text,check.aria].filter(Boolean)){
           if(permitted&&caption(text)!==caption(name))fail('ACTION_LABEL_MISMATCH');
+          if(semesterLink&&compact(text)===semesterAttendanceLabel)continue;
           if(protectedField.test(compact(text))||(!permitted&&unsafe(role??check.role,caption(text))))fail('ACTION_FORBIDDEN');
           if(editing.test(caption(text))&&caption(text)!==caption(name))fail('ACTION_LABEL_MISMATCH');
         }

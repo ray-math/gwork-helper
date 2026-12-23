@@ -265,7 +265,7 @@ function controller(session,control,config){
     let page,recycled=false,warm=false,loaded=Date.now();
     try{
       const anchor=session.main;
-      const state=await access(anchor);
+      let state=await access(anchor);
       const restore=async()=>{
         if(request?.modify)fail('NEIS_SESSION_EXPIRED');
         if(anchor===session.main)restoring??=refreshAccess(disconnected).finally(()=>{restoring=null;});
@@ -274,7 +274,22 @@ function controller(session,control,config){
       };
       if(state==='expired')await restore();
       else if(restoring)await restoring;
-      if(state==='expiryPrompt'&&anchor===session.main)fail('NEIS_EXTENSION_REQUIRED');
+      if(state==='expiryPrompt'&&anchor===session.main){
+        const extension=require('./neis-extension.cjs');
+        if(request?.modify||!extension.enabled()||lanes.size||services.size||readers.size||opening.size!==1)
+          fail('NEIS_EXTENSION_REQUIRED');
+        const guard=control;
+        await guard.begin();
+        try{
+          await extension.extendSession(anchor,async()=>{
+            if(disconnected()||anchor!==session.main)fail('VIEW_CHANGED');
+            await guard.beforeStep();
+          });
+        }finally{await guard.end();}
+        state=await access(anchor);
+        if(state==='expired')fail('NEIS_SESSION_EXPIRED');
+        if(state==='expiryPrompt')fail('NEIS_EXTENSION_REQUIRED');
+      }
       const u=new URL(session.main.url());
       if(u.origin!=='https://gwe.neis.go.kr'||u.pathname!=='/jsp/main.jsp'||disconnected())fail('SESSION_NOT_READY');
       const navigation={waitUntil:'domcontentloaded',timeout:12000};
