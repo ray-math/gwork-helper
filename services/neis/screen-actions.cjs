@@ -1,6 +1,6 @@
 'use strict';
 
-const {withTarget}=require('../../core/takeover.cjs');
+const {withStableTarget}=require('../../core/stable-target.cjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID,createHash } = require('node:crypto');
@@ -418,9 +418,18 @@ function inspectTarget(target,read){
     submit:!!(el.form&&el.type==='submit'),role:el.getAttribute('role')||(['A','AREA'].includes(el.tagName)?'link':'button')};
 }
 
-async function execute(page,input,{outputDir,beforeStep}={}){
+async function execute(page,input,{outputDir,beforeStep,taskManaged}={}){
   const {steps,modify}=validateActions(input);
   const results=[];let changeAttempted=false,watch;
+  const notices=[];
+  const readOnly=taskManaged&&beforeStep&&!modify&&steps.every(s=>
+    ['inspect','read','rows','assert','options'].includes(s.op)||
+    (s.op==='click'&&(navigation.includes(s.role)||/^(조회|검색|새로고침)$/.test(s.name))));
+  async function notice(){
+    if(!readOnly||notices.length)return;
+    const kind=await require('../../core/read-notice.cjs').clearReadNotice(page,beforeStep);
+    if(kind)notices.push(kind);
+  }
   async function release(){
     if(!watch)return;
     await watch.evaluate(w=>w.stop()).catch(()=>{});
@@ -432,6 +441,10 @@ async function execute(page,input,{outputDir,beforeStep}={}){
       await beforeStep?.();
       official(page.url());
       const {op,role,name,value}=step;
+      if(readOnly&&(!results.length||steps[results.length-1].op==='click'||op==='rows'||step.details))
+        await notice();
+      if(notices.includes('noRows')&&(op==='rows'||step.details||op==='click'))
+        fail('QUERY_EMPTY_NOTICE');
       if(extension?.handles(op)){
         results.push(await extension.run(page,step,{execute,beforeStep,named,fail,attempt(){changeAttempted=true;}}));
         continue;
@@ -452,7 +465,7 @@ async function execute(page,input,{outputDir,beforeStep}={}){
               if(await zoom.count()!==1)break;
               await beforeStep?.();
               if(!valid()||!await dialog.isVisible())fail('REPORT_CHANGED');
-              await withTarget(page,zoom,()=>zoom.click(options));
+              await withStableTarget(page,zoom,options,target=>target.click(options));
               await f.waitForFunction(old=>Number(document.body.innerText.match(/(\d+)%/)?.[1])>old,size,{timeout:1200,polling:60})
                 .catch(()=>fail('REPORT_INCOMPLETE'));
             }
@@ -470,7 +483,7 @@ async function execute(page,input,{outputDir,beforeStep}={}){
         const control=visible(f.locator(excel?'button[title="Microsoft Excel 파일로 저장"]':'button[title="PDF 파일로 저장"]'));
         if(!await control.count()){
           const menu=await unique(named(f,'button','저장'));
-          await withTarget(page,menu,()=>menu.click(options));
+          await withStableTarget(page,menu,options,target=>target.click(options));
         }
         await beforeStep?.();
         if(!valid()||!await dialog.isVisible())fail('ACTION_PDF_REQUIRED');
@@ -540,7 +553,7 @@ async function execute(page,input,{outputDir,beforeStep}={}){
           for(const text of [check.title,check.aria,check.text].filter(Boolean))guardLabel(text,'click','combobox',false);
           if(await target.getAttribute('aria-expanded')!=='true'){
             await beforeStep?.();
-            await withTarget(page,target,()=>target.click(options));
+            await withStableTarget(page,target,options,node=>node.click(options));
           }
           const id=await target.getAttribute('aria-controls')||await target.getAttribute('aria-owns');
           const popup=id&&/^[a-zA-Z0-9_.:-]+$/.test(id)?page.locator('[id="'+id+'"]'):page.locator('[role=listbox]:not([role=listbox] [role=listbox])');
@@ -584,51 +597,59 @@ async function execute(page,input,{outputDir,beforeStep}={}){
               await grid.evaluateHandle(watchRows,button,options);}
             finally{await button.dispose();}
           }
-          await withTarget(page,target,()=>{
+          await withStableTarget(page,target,options,node=>{
             if(permitted){permission.requireGrant(step,true);changeAttempted=true;}
-            return target.click(options);
+            return node.click(options);
           });
         }
       }else{
         changeAttempted=true;
-        if(op==='fill')await withTarget(page,target,()=>target.fill(value,options));
-        if(op==='digits')await withTarget(page,target,async()=>{
-          await target.click(options);
-          await target.selectText(options);
+        if(op==='fill')await withStableTarget(page,target,options,node=>node.fill(value,options));
+        if(op==='digits')await withStableTarget(page,target,options,async node=>{
+          await node.click(options);
+          await node.selectText(options);
           await beforeStep?.();
-          if(!await target.evaluate(el=>el===document.activeElement))fail('ACTION_FOCUS_LOST');
-          await target.evaluate((el,text)=>{
+          if(!await node.evaluate(el=>el===document.activeElement))fail('ACTION_FOCUS_LOST');
+          await node.evaluate((el,text)=>{
             const data=new DataTransfer();
             data.setData('text/plain',text);
             el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
           },value);
-          await target.blur(options);
-          if((await target.inputValue(options)).replace(/\D/g,'')!==value)fail('ACTION_ASSERTION_FAILED');
+          await node.evaluate(el=>el.blur());
+          if((await node.inputValue(options)).replace(/\D/g,'')!==value)fail('ACTION_ASSERTION_FAILED');
         });
-        if(op==='check')await withTarget(page,target,async()=>{
-          if(await target.getAttribute('aria-checked')===null)return target.setChecked(value,options);
-          if(await target.getAttribute('aria-checked')!==String(value))await target.click(options);
+        if(op==='check')await withStableTarget(page,target,options,async node=>{
+          const checked=await node.getAttribute('aria-checked');
+          if(checked===null)return node.setChecked(value,options);
+          if(checked!==String(value))await node.click(options);
           await target.and(page.locator('[aria-checked="'+value+'"]')).waitFor({state:'visible',...options})
             .catch(()=>fail('ACTION_ASSERTION_FAILED'));
         });
         if(op==='select'){
           if(check.tag==='SELECT'){
             await uniqueOption(target,value);
-            await withTarget(page,target,()=>target.selectOption({label:value},options));
+            await withStableTarget(page,target,options,node=>node.selectOption({label:value},options));
           }else{
-            if(await target.getAttribute('aria-expanded')!=='true')await withTarget(page,target,()=>target.click(options));
+            if(await target.getAttribute('aria-expanded')!=='true')await withStableTarget(page,target,options,node=>node.click(options));
             const option=await unique(named(page,'option',value));
             official(page.url());
-            await withTarget(page,option,()=>option.click(options));
+            await withStableTarget(page,option,options,node=>node.click(options));
           }
         }
       }
       official(page.url());
       results.push(result);
     }
-    return {ok:true,completed:results.length,results,changeAttempted};
+    if(readOnly&&steps.at(-1)?.op==='click')await notice();
+    if(notices.includes('noRows')&&steps.at(-1)?.op==='click')
+      return {ok:false,completed:results.length,results,changeAttempted,notices,code:'QUERY_EMPTY_NOTICE'};
+    return {ok:true,completed:results.length,results,changeAttempted,...(notices.length?{notices}:{})};
   }catch(error){
-    return {ok:false,completed:results.length,failedIndex:results.length,results,changeAttempted,
+    if(error.safeCode==='ACTION_REFRESH_UNVERIFIED'&&readOnly&&!notices.length){
+      try{await notice();if(notices.includes('noRows'))fail('QUERY_EMPTY_NOTICE');}
+      catch(e){error=e;}
+    }
+    return {ok:false,completed:results.length,failedIndex:results.length,results,changeAttempted,...(notices.length?{notices}:{}),
       code:error.safeCode||'ACTION_UNVERIFIED',...(error.hint?{hint:error.hint}:{})};
   }finally{await release();}
 }

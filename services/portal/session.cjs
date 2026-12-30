@@ -1,5 +1,6 @@
 'use strict';
-const {installTakeover,withTarget}=require('../../core/takeover.cjs');
+const {installTakeover}=require('../../core/takeover.cjs');
+const {withStableTarget}=require('../../core/stable-target.cjs');
 const origins={portal:'https://gwe.eduptl.kr',edufine:'https://klef.gwe.go.kr'};
 const fail=safeCode=>{throw Object.assign(new Error(safeCode),{safeCode});};
 const allowed=(page,origin)=>!page.isClosed?.()&&URL.canParse(page.url())&&new URL(page.url()).origin===origin;
@@ -13,6 +14,38 @@ async function checkPortalLogin(page){
   const expired=page.getByRole('dialog').filter({hasText:/정보보호를 위해 업무포털을 로그아웃하였습니다/});
   if(await expired.first().isVisible())fail('PORTAL_LOGIN_EXPIRED');
 }
+async function dismissHomeNotice(portal,link,check){
+  const home=origins.portal+'/bpm_man_mn00_001.do';
+  if(portal.url().split('#')[0]!==home)return;
+  const panel=portal.locator('#popupSlider.noticePop:visible');
+  const close=panel.locator('.owl-item.active button.pop-bottom-close')
+    .and(portal.getByRole('button',{name:'전체닫기',exact:true})).filter({visible:true});
+  if(await panel.count()!==1||await close.count()!==1)return;
+  const blocked=await link.evaluate(el=>{
+    const rect=el.getBoundingClientRect();
+    const top=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+    return !!top?.closest('.modal-bg.main,#popupSlider.noticePop');
+  });
+  if(!blocked)return;
+  if(await panel.locator('input:checked,input:not([type=checkbox]):not([type=hidden]),select,textarea:not([readonly]),[contenteditable=true]').count())return;
+  if(await portal.locator('input[type=password]:visible,#kc_dialog_default:visible,[role=alertdialog]:visible').count())return;
+  await check();
+  await checkPortalLogin(portal);
+  if(portal.url().split('#')[0]!==home)fail('PORTAL_UNAVAILABLE');
+  try{
+    if(await portal.locator('input[type=password]:visible,#kc_dialog_default:visible,[role=alertdialog]:visible').count()||
+       await panel.locator('input:checked,textarea:not([readonly]),[contenteditable=true]').count())return;
+    await withStableTarget(portal,close,{timeout:2000},node=>node.click({timeout:2000}));
+    await panel.waitFor({state:'hidden',timeout:2500});
+  }catch(error){
+    if(error.safeCode)throw error;
+    fail('PORTAL_LINK_OBSCURED');
+  }
+  await check();
+  if(portal.url().split('#')[0]!==home)fail('PORTAL_UNAVAILABLE');
+  await checkPortalLogin(portal);
+  return true;
+}
 async function openService(session,command,index){
   const origin=origins[command],{portal,context}=session;
   const pages=()=>context.pages().filter(p=>allowed(p,origin));
@@ -24,8 +57,10 @@ async function openService(session,command,index){
     try{
       await checkPortalLogin(portal);
       const link=await unique(portal.locator('a.menuBtn').filter({hasText:/^\s*(K\s*[-·]?\s*)?에듀파인\s*$/i}));
+      const dismissed=await dismissHomeNotice(portal,link,guard.beforeStep);
+      if(session.timings)session.timings.homeNoticeDismissed=dismissed===true;
       const opened=context.waitForEvent('page',{timeout:10000}).catch(()=>null);
-      try{await withTarget(portal,link,()=>link.click({timeout:4000}));}
+      try{await withStableTarget(portal,link,{timeout:4000},node=>node.click({timeout:4000}));}
       catch(e){
         if(e.safeCode)throw e;
         if(portal.isClosed())fail('PORTAL_UNAVAILABLE');
@@ -53,4 +88,4 @@ async function openService(session,command,index){
   }
   return page;
 }
-module.exports={checkPortalLogin,allowed,unique,openService,origins};
+module.exports={checkPortalLogin,dismissHomeNotice,allowed,unique,openService,origins};

@@ -170,13 +170,43 @@ function mount({key,initial,origin}){
     '[onclick],[onmousedown],[onpointerdown],[role^="menuitem"]',
     ...'button link tab option treeitem gridcell row checkbox radio switch slider combobox textbox'.split(' ').map(r=>'[role~="'+r+'"]')
   ].join(',');
+  // A menu's text node can be visually present but transparent to hit testing.
+  // Accept only the immediate hit-test ancestor at the marked text's own point.
+  // Never exempt a sibling, the rest of the button, or another frame.
+  let activation=null;
+  function onMarkedText(e){
+    if(!intended?.isConnected||intended.ownerDocument!==e.target?.ownerDocument||
+       !['pointerdown','mousedown','click'].includes(e.type)||e.button!==0)return false;
+    const view=intended.ownerDocument.defaultView;
+    if(view.getComputedStyle(intended).pointerEvents!=='none')return false;
+    let parent=intended.parentElement;
+    while(parent&&view.getComputedStyle(parent).pointerEvents==='none')parent=parent.parentElement;
+    if(parent!==e.target||!parent?.matches(actionable)||!intended.checkVisibility({visibilityProperty:true,opacityProperty:true}))return false;
+    return [...intended.getClientRects()].some(r=>e.clientX>=Math.floor(r.left)&&e.clientX<r.right&&
+      e.clientY>=Math.floor(r.top)&&e.clientY<r.bottom);
+  }
   function input(e){
     if(!e.isTrusted)return;
-    if(e.key==='Escape'){set('paused');return;}
+    if(e.key==='Escape'){set('paused');explainPause('직접 중단','escape');return;}
     if(e.target===host||e.composedPath().some(n=>n.hasAttribute?.('data-neis-control')))return;
     if(e.type==='keydown'&&['Shift','Control','Alt','Meta'].includes(e.key))return;
-    if(intended && (e.composedPath().includes(intended)||intended.control===e.target) && e.type!=='paste' && (e.type!=='keydown'||e.key==='Delete')){
-      if(state==='busy'&&e.type==='click')approvedClick=true;
+    // Clicking a label's child dispatches a second trusted click to its input.
+    // Edge forwards the same click timestamp and coordinates. A separate real
+    // pointerdown, key or paste must still yield immediately.
+    if(intended&&state==='busy'&&activation?.target===e.target){
+      if(e.type==='click'&&!activation.clicked&&activation.at===e.timeStamp&&
+          activation.x===e.clientX&&activation.y===e.clientY){
+        activation.clicked=true;
+        return;
+      }
+      if(e.type==='input'&&activation.clicked){activation=null;return;}
+    }
+    if(intended && (e.composedPath().includes(intended)||onMarkedText(e)) && e.type!=='paste' && (e.type!=='keydown'||e.key==='Delete')){
+      if(state==='busy'&&e.type==='click'){
+        approvedClick=true;
+        const target=intended.closest('label')?.control;
+        activation=target&&target!==e.target?{target,at:e.timeStamp,x:e.clientX,y:e.clientY}:null;
+      }
       if(state!=='busy'){e.preventDefault();e.stopImmediatePropagation();}
       return;
     }
@@ -191,7 +221,10 @@ function mount({key,initial,origin}){
     }
     recycling=false;
     if(['input','beforeinput','paste'].includes(e.type))userEdited=true;
-    if(state!=='paused'){set('paused');dock.dataset.reason=e.type;}
+    if(state!=='paused'){
+      set('paused');
+      explainPause('화면 조작 감지',e.type);
+    }
   }
   for(const type of events)
     window.addEventListener(type,input,{capture:true,passive:false});
@@ -223,7 +256,7 @@ function mount({key,initial,origin}){
     if(op==='begin'&&state==='idle')set('busy');
     if(op==='end'&&state==='busy')set('idle');
     if(op==='mark'&&state==='busy')intended=node;
-    if(op==='clear'){intended=null;approvedClick=false;}
+    if(op==='clear'){intended=null;approvedClick=false;activation=null;}
     return state;
   }});
 }

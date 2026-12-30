@@ -220,7 +220,8 @@ async function reopenPortal(session,authenticate,disconnected){
   }
 }
 
-async function openMainDisplaySession({portalOnly=false}={}){
+async function openMainDisplaySession({portalOnly=false,temporaryPortal=false}={}){
+  if(temporaryPortal&&!portalOnly)fail('PORTAL_INPUT_INVALID');
   let context,profileDir;
   const timings={},started=Date.now();let browser,portal,owner,secret='',phase='launch',authAttempted=false,secretRead=false,observedOrigin,observedPath,localNetworkAccessGranted=false;
   let cancelled=false,launchInProgress=false;
@@ -242,9 +243,12 @@ async function openMainDisplaySession({portalOnly=false}={}){
     const profile=JSON.parse(fs.readFileSync(root+'/private/profile.json','utf8').replace(/^\uFEFF/,''));
     owner=profile.schemaVersion===2?profile.person?.name:profile.schemaVersion===1?profile.profile?.name:undefined;
     if(typeof owner!=='string'||!owner.trim())fail('LOGIN_PROFILE_NAME_REQUIRED');
-    const dedicated=profilePath(owner);
+    // A fresh diagnostic window must not share the running Edge profile.
+    // Keep the installed profile mode and its existing origin-specific consent.
+    const dedicated=profilePath(owner,temporaryPortal?
+      [root,'portal-verification']:root);
     profileDir=dedicated?.dir;
-    await autoWxs(dedicated);
+    if(!temporaryPortal)await autoWxs(dedicated);
     mark('launch');
     const options={channel:'msedge',headless:false,chromiumSandbox:true,timeout:15000,args:['--start-minimized']};
     launchInProgress=true;
@@ -439,7 +443,7 @@ async function setupWxsProfile(){
   const profile=JSON.parse(fs.readFileSync(path.join(root,'private/profile.json'),'utf8').replace(/^\uFEFF/,''));
   const owner=profile.person?.name??profile.profile?.name;
   if(!owner)fail('DEDICATED_SETUP_REQUIRED');
-  const dir=profilePath(owner)?.dir;
+  const dir=profilePath(owner,root)?.dir;
   if(!dir)fail('DEDICATED_SETUP_REQUIRED');
   if(!process.argv[3])console.log(dir);
   else{

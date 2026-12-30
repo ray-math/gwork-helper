@@ -1,6 +1,7 @@
 // Refresh the stateless service adapters together, retaining the active session.
 delete require.cache[require.resolve('../services/portal/lookup.cjs')];
-for(const file of ['../core/native-downloads.cjs','../services/portal/session.cjs','../services/edufine/portal-download.cjs','../services/edufine/attachment-view.cjs','../services/edufine/reader.cjs','../services/edufine/bulk.cjs','../services/edufine/budget.cjs','../services/portal/menus.cjs','../services/edufine/portal-actions.cjs'])
+delete require.cache[require.resolve('../services/edufine/progress-document.cjs')];
+for(const file of ['../core/native-downloads.cjs','../services/portal/session.cjs','../services/edufine/portal-download.cjs','../services/edufine/attachment-view.cjs','../services/edufine/reader.cjs','../services/edufine/bulk.cjs','../services/edufine/budget.cjs','../services/edufine/account.cjs','../services/portal/menus.cjs','../services/edufine/portal-actions.cjs'])
   delete require.cache[require.resolve(file)];
 const adapter=require('../services/edufine/portal-actions.cjs');
 const home='https://gwe.eduptl.kr/bpm_man_mn00_001.do';

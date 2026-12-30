@@ -454,6 +454,10 @@ const loginHints=new Map([
 ]);
 // Normal replies stay compact. Never replay uncertain changes.
 function guide(r,command,args=[]){
+  if(r?.code==='VIEW_CHANGED')return {...r,next:'inspect',hint:'화면이 갱신됐다. 기존 조작을 반복하지 말고 같은 탭의 현재 메뉴·조건·반영 결과부터 읽는다.'};
+  if(['EDUFINE_ACCOUNT_MISMATCH','EDUFINE_ACCOUNT_UNVERIFIED'].includes(r?.code))
+    return {...r,next:'inspect',hint:'기존 전용 화면의 account로 본인 표시를 확인한다. 본인 확인 전 문서함 조회·입력을 보류하고 로컬 문서 작업을 계속한다.'};
+  if(r?.code==='QUERY_EMPTY_NOTICE')return {...r,next:'inspect',hint:'자료 없음 안내를 닫았다. 조회를 다시 누르지 말고 현재 대상·기간·조건을 대조한다. 이전 표는 이번 결과로 쓰지 않는다.'};
   if(r?.ok&&typeof r.saved==='boolean'&&['lookup','finish','tab'].includes(command))
     r={...r,savedScope:'navigationOnly'};
   if(!r||Array.isArray(r)||r.ok&&!r.needsInspection||r.next)return r;
@@ -528,4 +532,4 @@ cli(process.argv.slice(2)).catch(e=>({
   if(result.ok===false)process.exitCode=1;
 });
 }
-module.exports={waitForLastPage,guide,cli,waitForSession,taskInput,lookup,lookupSession};
+module.exports={waitForLastPage,guide,cli,waitForSession,taskInput,lookup,lookupSession,hasLocalPermission};

@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),{createHash}=require('node:crypto');
 const {locationFor,persist}=require('../../scripts/navigation-history.cjs');
-const {origins,allowed}=require('./session.cjs');
+const {origins,allowed,dismissHomeNotice}=require('./session.cjs');
 const hash=s=>createHash('sha256').update(s).digest('hex').slice(0,24);
 const clean=s=>s.normalize('NFC').replace(/\s+/g,'').toLowerCase();
 
@@ -28,6 +28,11 @@ async function run(args){
     const matches=result.menus.filter(m=>clean(m.path.at(-1))===clean(name));
     if(matches.length!==1||result.truncated)return {...inspect,menus:result.menus.slice(0,8),truncated:result.truncated||result.total>8};
     if(matches[0].requiresCheck){
+      if(origin===origins.portal&&frame===page.mainFrame()){
+        const link=page.locator('a.menuBtn:visible').filter({hasText:name});
+        if(await link.count()===1&&clean(await link.innerText())===clean(name))
+          await dismissHomeNotice(page,link,check);
+      }
       // Some portal announcements hide the shortcut container from accessibility.
       // Independently verify the visible link without opening the service.
       const visible=origin===origins.portal&&await frame.evaluate(topic=>{

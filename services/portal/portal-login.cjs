@@ -9,8 +9,9 @@ async function waitForPortal(page,{clickLogin=false,verifyOrigin=async()=>{},tim
   const loader=visible(page.locator('.isloading-overlay'));
   const modal=visible(page.locator('#kc_dialog_default'));
   const login=visible(page.locator('#btnLgn'));
-  const close=visible(page.locator('.modal-hidden')
-    .filter({has:visible(page.getByText('나이스 상담센터 만족도 조사 안내',{exact:true}))})
+  const panels=visible(page.locator('.modal-hidden'));
+  const close=visible(panels
+    .filter({has:visible(page.getByText(/^(나이스 상담센터 만족도 조사 안내|업무포털 공지사항|나이스 공지사항|업무포털 시스템 점검 안내|나이스 시스템 점검 안내)$/))})
     .getByRole('button',{name:'전체닫기',exact:true}));
   const deadline=Date.now()+timeout;
   let readySince,blockedSince,closed=false;
@@ -25,6 +26,11 @@ async function waitForPortal(page,{clickLogin=false,verifyOrigin=async()=>{},tim
       const notices=await close.count();
       if(notices>1)fail('PORTAL_NOTICE_CLOSE_NOT_UNIQUE');
       if(notices){
+        if(dialogs)return;
+        if(await panels.count()!==1||
+           await panels.locator('input:checked,input:not([type=checkbox]):not([type=hidden]),textarea:not([readonly]),select,iframe,[contenteditable=true],[role=alertdialog]').count()||
+           await panels.getByRole('button').filter({visible:true}).count()!==1||
+           await page.locator('input[type=password]:visible,[role=alertdialog]:visible').count())fail('PORTAL_LOGIN_BLOCKED');
         if(closed)fail('PORTAL_LOGIN_BLOCKED');
         await verifyOrigin();
         try{

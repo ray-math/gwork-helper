@@ -1,13 +1,37 @@
 'use strict';
 const {projectRows}=require('../../core/table.cjs');
 const {installTakeover,withTarget}=require('../../core/takeover.cjs');
+const {withStableTarget}=require('../../core/stable-target.cjs');
 const bodyPath=require.resolve('../../scripts/wxs-body.cjs');
 if(!require(bodyPath).withViewer)delete require.cache[bodyPath];
 const editor=require(bodyPath);
+const account=require('./account.cjs');
 
 const fail=safeCode=>{throw Object.assign(new Error(safeCode),{safeCode});};
 const valid=t=>typeof t==='string'&&t.trim()===t&&t.length>0&&t.length<=200&&!/[\x00-\x1f]/.test(t);
 function validate(input){
+  if(input?.op==='account'){
+    if(!account.valid(input.expectedName)||Object.keys(input).some(k=>!['op','expectedName','page'].includes(k))||
+       input.page!==undefined&&(!Number.isSafeInteger(input.page)||input.page<0))fail('PORTAL_INPUT_INVALID');
+    return input;
+  }
+  if(input&&Object.hasOwn(input,'expectedName')){
+    const {expectedName,...action}=input;
+    if(!account.valid(expectedName)||['controlStatus','pause','resume'].includes(action.op))fail('PORTAL_INPUT_INVALID');
+    validateAction(action);
+    return input;
+  }
+  return validateAction(input);
+}
+function validateAction(input){
+  if(['progressDocument','recallDocument','confirmRecall','rewriteDocument'].includes(input?.op)){
+    if(!valid(input.row)||!valid(input.author)||!/^\d{4}-\d\d-\d\d$/.test(input.date)||
+       !Number.isSafeInteger(input.frame)||input.frame<0||
+       input.page!==undefined&&(!Number.isSafeInteger(input.page)||input.page<0)||
+       (input.op==='confirmRecall'?!valid(input.reason):input.reason!==undefined)||
+       Object.keys(input).some(k=>!['op','frame','page','row','author','date','reason'].includes(k)))fail('PORTAL_INPUT_INVALID');
+    return input;
+  }
   if(input?.op==='lookup'){
     if(!valid(input.name)||input.name.length>55||Object.keys(input).some(k=>!['op','name','value'].includes(k))||
         input.value!==undefined&&!valid(input.value))fail('PORTAL_INPUT_INVALID');
@@ -56,9 +80,15 @@ const {allowed,unique,openService,origins}=require('../portal/session.cjs');
 async function run(session,command,raw,{outputDir,control,disconnected=()=>false,pinned}){
   const hold=raw?.hold===true;
   if(hold){raw={...raw};delete raw.hold;}
-  const input=validate(raw),origin=origins[command];
-  if(['budget','brief','bulk','delta','sources','readFiles'].includes(input.op)&&(command!=='edufine'||!session.context.pages().some(p=>allowed(p,origin))))fail('EDUFINE_NOT_OPEN');
-  const page=await openService(session,command,input.page);
+  const {expectedName,...input}=validate(raw),origin=origins[command];
+  if(expectedName&&command!=='edufine'||input.op==='account'&&hold)fail('PORTAL_INPUT_INVALID');
+  const targets=session.context.pages().filter(p=>allowed(p,origin));
+  if((expectedName||['budget','brief','bulk','delta','sources','readFiles'].includes(input.op))&&
+     (command!=='edufine'||!targets.length))fail('EDUFINE_NOT_OPEN');
+  // Account checks use an already-open shell and never initiate SSO.
+  if(expectedName&&input.page===undefined&&targets.length!==1)fail('PORTAL_PAGE_REQUIRED');
+  const page=expectedName?targets[input.page??0]:await openService(session,command,input.page);
+  if(!page)fail('PORTAL_UNAVAILABLE');
   if(pinned&&pinned!==page)fail('PORTAL_PAGE_CHANGED');
   const guard=await installTakeover(page);
   if(input.op==='controlStatus')return {ok:true,
@@ -71,6 +101,29 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
   let keep=false;
   try{
     if(hold)await guard.startTask();
+    const checkPage=async()=>{
+      if(disconnected()||!allowed(page,origin))fail('PORTAL_UNAVAILABLE');
+      const status=control&&await control.state();
+      if(control&&status!=='idle')fail(status==='busy'?'SESSION_BUSY':'MANUAL_CONTROL');
+      await guard.beforeStep();
+    };
+    if(expectedName){
+      await checkPage();
+      if(input.op==='account'){
+        const result=await account.inspect(page,origin,expectedName);
+        await checkPage();
+        return {ok:true,account:result};
+      }
+      await account.verify(page,origin,expectedName);
+    }
+    let notice;
+    if(expectedName&&['inspect','rows','menus','brief','delta','bulk','lookup','findDocuments'].includes(input.op)){
+      notice=await require('../../core/read-notice.cjs').clearReadNotice(page,async()=>{
+        await checkPage();
+        await account.verify(page,origin,expectedName);
+      },'edufine');
+      if(notice==='noRows')fail('QUERY_EMPTY_NOTICE');
+    }
     const frames=page.frames().filter(f=>allowed(f,origin));
     let frame=frames[input.frame??0];
     if(input.op==='findDocuments'&&input.frame===undefined){
@@ -80,10 +133,9 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
     }
     if(!frame)fail('PORTAL_FRAME_REQUIRED');
     const check=async()=>{
-      if(disconnected()||!allowed(page,origin)||!allowed(frame,origin))fail('PORTAL_UNAVAILABLE');
-      const status=control&&await control.state();
-      if(control&&status!=='idle')fail(status==='busy'?'SESSION_BUSY':'MANUAL_CONTROL');
-      await guard.beforeStep();
+      await checkPage();
+      if(!allowed(frame,origin))fail('PORTAL_UNAVAILABLE');
+      if(expectedName)await account.verify(page,origin,expectedName);
     };
     await check();
 
@@ -99,7 +151,7 @@ async function run(session,command,raw,{outputDir,control,disconnected=()=>false
     if(pinned&&(!allowed(page,origin)||session.context.pages().filter(p=>allowed(p,origin))[input.page]!==page))
       fail('PORTAL_PAGE_CHANGED');
     keep=hold;
-    return {ok:true,frames:frames.length,...result};
+    return {ok:true,frames:frames.length,...result,...(notice?{notices:[notice]}:{})};
   }finally{await guard.end();if(!keep)await guard.finishTask();}
 }
 async function activeFrame(page,frame){
@@ -143,6 +195,11 @@ function folderInfo(n){
 }
 async function perform({page,frame,origin,input,outputDir,check}){
   const {op,name,contains,row}=input;
+  if(['progressDocument','recallDocument','confirmRecall','rewriteDocument'].includes(op)){
+    if(origin!==origins.edufine||!new URL(frame.url()).pathname.endsWith('/retrieveSanctnProgrsDocList.do')||
+       !await activeFrame(page,frame))fail('DOCUMENT_TAB_INACTIVE');
+    return require('./progress-document.cjs').run({page,frame,input,check});
+  }
   if(new URL(page.url()).pathname==='/html/install.html'&&op!=='inspect'&&!(op==='open'&&name==='메인페이지로 이동'))fail('PORTAL_ENTRY_PENDING');
   if(op==='open'&&origin===origins.edufine&&/^표준서식\(결재\d+인,협조\d+인\)$/.test(name)&&!row){
     if(!new URL(frame.url()).pathname.endsWith('/retrieveCmmnFormatList.do')||!await activeFrame(page,frame))fail('DOCUMENT_TAB_INACTIVE');
@@ -152,7 +209,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
     let opened;
     const {reused}=await editor.openOnce(name,async()=>{
       opened=page.waitForEvent('popup',{timeout:4500}).catch(()=>null);
-      await withTarget(page,link,()=>link.click({timeout:3200}));
+      await withStableTarget(page,link,{timeout:3200},node=>node.click({timeout:3200}));
     },check,true);
     if(reused)return {opened:true,editor:'WXSClient',reused:true,saved:false};
     const popup=await opened;
@@ -245,10 +302,10 @@ async function perform({page,frame,origin,input,outputDir,check}){
     if(input.year){
       if(await year.count()!==1||!await year.evaluate((n,y)=>[...n.options].some(o=>o.text===y),String(input.year)))fail('DOCUMENT_YEAR_UNAVAILABLE');
       await check();
-      await withTarget(page,year,()=>year.selectOption({label:String(input.year)},{timeout:3000}));
+      await withStableTarget(page,year,{timeout:3000},node=>node.selectOption({label:String(input.year)},{timeout:3000}));
     }
     await check();
-    await withTarget(page,title,()=>title.fill(input.value,{timeout:3000}));
+    await withStableTarget(page,title,{timeout:3000},node=>node.fill(input.value,{timeout:3000}));
     const period=await dates();
     if(input.year&&(period.length!==2||period[0]!==input.year+'-01-01'||period[1]!==input.year+'-12-31'))fail('DOCUMENT_PERIOD_UNVERIFIED');
     await check();
@@ -256,7 +313,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
     const old=await frame.evaluateHandle(()=>document);
     try{
       const changed=page.waitForEvent('framenavigated',{predicate:f=>f===frame,timeout:7500}).catch(()=>null);
-      await withTarget(page,submit,()=>submit.click({timeout:3500}));
+      await withStableTarget(page,submit,{timeout:3500},node=>node.click({timeout:3500}));
       if(!await changed||await old.evaluate(d=>d===document).catch(()=>false))fail('DOCUMENT_REFRESH_UNVERIFIED');
     }finally{await old.dispose();}
     await frame.waitForLoadState('domcontentloaded',{timeout:6000});
@@ -269,7 +326,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
     const field=await unique(frame.getByRole('textbox',{name,exact:true}).or(frame.getByPlaceholder(name,{exact:true})));
     if(!await field.evaluate(n=>['search','text'].includes(n.type)&&!!n.closest('form,[role=search],.search')&&!n.readOnly))fail('PORTAL_TARGET_INVALID');
     await check();
-    await withTarget(page,field,()=>field.fill(input.value,{timeout:3000}));
+    await withStableTarget(page,field,{timeout:3000},node=>node.fill(input.value,{timeout:3000}));
     return {filled:true};
   }
   if(['desktopBody','desktopDocument','referenceDocument'].includes(op)&&origin===origins.edufine){
@@ -307,7 +364,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
       if(format==='pdf')fail('NATIVE_PDF_NOT_OFFERED');
       body=await wxs.saveBody(row,number,async()=>{
         await validateRow();
-        await withTarget(page,link,()=>link.click({timeout:3500}));
+        await withStableTarget(page,link,{timeout:3500},node=>node.click({timeout:3500}));
       },validateRow,work);
     }
     if(op==='desktopBody')return body;
@@ -395,7 +452,7 @@ async function perform({page,frame,origin,input,outputDir,check}){
       return location.origin===o&&(!a||a.origin===o||a.protocol==='javascript:')&&!n.closest('[aria-disabled=true],[disabled]');
     },origin))fail('PORTAL_TARGET_INVALID');
     await check();
-    return withTarget(page,target,()=>target.click({timeout:3500}));
+    return withStableTarget(page,target,{timeout:3500},node=>node.click({timeout:3500}));
 
   };
   if(op==='download'&&/^(문서저장|다운로드|내려받기|본문저장|첨부파일 다운로드)$/.test(name)){

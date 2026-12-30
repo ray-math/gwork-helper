@@ -3,12 +3,30 @@
 const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
 const root=path.resolve(__dirname,'..');
 const key=s=>s.normalize('NFC').toLowerCase().replace(/\s+/g,'');
+const skillPath=/^my\/(?!(?:rules|README)\.md$)(?:[^/]+\.md|[^/]+\/SKILL\.md|skills\/(?:[^/]+\.md|[^/]+\/SKILL\.md)|루틴\/\d{4}\/[^/]+\.md)$/i;
+const requestWords=/^(?:우리|관련|올해|이번|미리|확인|점검|작성|해주세요|부탁해(?:요)?|(?:만들어|찾아|알려|확인해|점검해|작성해|해)(?:줘|주세요|둬)?|주세요|\d+(?:년|년도|월|일|학년도|학기)?)$/u;
+function matchWords(title,words){
+  const searchable=key(title);
+  const matches=words.filter(word=>{
+    if(searchable.includes(word))return true;
+    const stem=word.replace(/(?:이랑|에서|으로|하고|랑|는|은|을|를|과|와)$/u,'');
+    return stem.length>=2&&stem!==word&&searchable.includes(stem);
+  });
+  if(matches.length>=2||words.length===1)return matches.length;
+  // A subject before a document name is context, so do not return subject-only matches.
+  const task=words.at(-1);
+  return task.length>=4&&matches.includes(task)?1:0;
+}
 function schoolYear(date=new Date()){
   const [year,month]=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit'}).format(date).split('-').map(Number);
   return year-(month<3?1:0);
 }
 function inspect(base=root,topic=null,year=schoolYear()){
   const issues=[],skills=[],files=new Map();
+  const exact=topic?key(topic):'';
+  const tokens=topic?.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+  const words=[...new Set(tokens.filter(word=>word.length>=2&&!requestWords.test(word)))];
+  const related=[];
   function heading(file){
     const fd=fs.openSync(file,'r'),buf=Buffer.alloc(2048);
     try{return buf.toString('utf8',0,fs.readSync(fd,buf,0,buf.length,0));}
@@ -32,6 +50,7 @@ function inspect(base=root,topic=null,year=schoolYear()){
         continue;
       }
       if(!item.isFile()||!/\.(md|cjs|mjs|js|py|ps1|json)$/i.test(n))continue;
+      if(topic!==null&&!skillPath.test(k))continue;
       const file=path.join(base,k),stat=fs.lstatSync(file);
       if(stat.nlink!==1||stat.size>1024*1024){note(k,'SKIPPED');continue;}
       files.set(k,file);
@@ -39,13 +58,17 @@ function inspect(base=root,topic=null,year=schoolYear()){
   }
   try{scan('my');}catch{note('my','UNREADABLE');}
   for(const [k,file] of files){
-    const skill=/^my\/(?!(?:rules|README)\.md$)(?:[^/]+\.md|[^/]+\/SKILL\.md|skills\/(?:[^/]+\.md|[^/]+\/SKILL\.md)|루틴\/\d{4}\/[^/]+\.md)$/i.test(k);
-    if(topic!==null&&!skill)continue;
+    const skill=skillPath.test(k);
     try{
       const text=(topic===null?fs.readFileSync(file,'utf8'):heading(file)).replace(/^\uFEFF/,'');
       if(skill){
         const title=(text.match(/^#\s+([^\r\n]+)/m)?.[1]||(k.endsWith('/SKILL.md')?path.posix.basename(path.posix.dirname(k)):path.basename(k,'.md'))).trim().slice(0,120);
-        if(!topic||key(k+' '+title).includes(key(topic)))skills.push({file:k,title});
+        const entry={file:k,title};
+        if(!exact||key(k+' '+title).includes(exact))skills.push(entry);
+        else if(words.length){
+          const score=matchWords(title,words);
+          if(score)related.push({entry,score});
+        }
         if(!text.trim())note(k,'EMPTY_SKILL');
       }
       if(topic!==null)continue;
@@ -73,6 +96,10 @@ function inspect(base=root,topic=null,year=schoolYear()){
         if(result.status!==0)note(k,result.error?'CHECK_UNAVAILABLE':'SYNTAX');
       }
     }catch{note(k,'INVALID_OR_UNREADABLE');}
+  }
+  if(!skills.length&&related.length){
+    const best=Math.max(...related.map(match=>match.score));
+    skills.push(...related.filter(match=>match.score===best).map(match=>match.entry));
   }
   return {ok:!issues.length,skills,issues};
 }

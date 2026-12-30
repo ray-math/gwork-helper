@@ -17,7 +17,7 @@ function regularLocal(file){
   }catch{/* A missing or inaccessible attachment is still useful metadata. */}
 }
 
-function downloadRoots(home=process.env.GWE_TALK_HOME||path.join(process.env.SystemDrive||'C:','/UCWARE/GWE Talk')){
+function downloadRoots(home=process.env.GWE_TALK_HOME||path.join(process.env.SystemDrive||'C:','/UCWARE/GWE Talk'),downloads){
   const ini=path.join(home,'ucw_config.ini');
   let configured;
   try{
@@ -28,13 +28,42 @@ function downloadRoots(home=process.env.GWE_TALK_HOME||path.join(process.env.Sys
       configured=line?.includes('\uFFFD')?/^downloaddir=(.*)$/im.exec(new TextDecoder('euc-kr').decode(raw))?.[1]:line;
     }
   }catch{/* Use the standard folders below. */}
-  const roots=[process.env.GWE_TALK_DOWNLOAD_DIR,configured,path.join(home,'Down'),path.join(home,'dn_temporary'),
+  // These are search locations. An old UCWare preference is never a save target.
+  const roots=[downloads,process.env.GWE_TALK_DOWNLOAD_DIR,configured,path.join(home,'Down'),path.join(home,'dn_temporary'),
     path.join(os.homedir(),'Documents','Messenger Download')];
   const docs=path.join(os.homedir(),'Documents');
   roots.push(path.join(os.homedir(),'Downloads'),path.join(home,'temp'),path.join(docs,'메신저 다운로드'));
   if(configured&&['downloads','messenger download','메신저 다운로드'].includes(path.basename(configured).toLowerCase()))
     for(const name of ['Messenger Download','메신저 다운로드','Downloads'])roots.push(path.join(path.dirname(configured),name));
-  return [...new Set(roots.filter(r=>r&&path.isAbsolute(r)&&!/^[/\\]{2}/.test(r)).map(r=>path.normalize(r)))];
+  const unique=new Map();
+  for(const r of roots){
+    if(!r||!path.isAbsolute(r)||/^[/\\]{2}/.test(r))continue;
+    const dir=path.resolve(r),key=process.platform==='win32'?dir.toLowerCase():dir;
+    if(!unique.has(key))unique.set(key,dir);
+  }
+  return [...unique.values()];
+}
+
+function localDirectory(dir){
+  if(!dir||!path.isAbsolute(dir)||/^[/\\]{2}/.test(dir))return false;
+  if(process.platform==='win32'&&!/^[a-z]:[/\\]/i.test(dir))return false;
+  try{
+    const resolved=path.resolve(dir);
+    return fs.statSync(resolved).isDirectory()&&fs.realpathSync.native(resolved).toLowerCase()===resolved.toLowerCase();
+  }catch{return false;}
+}
+
+// UCWare's "download all" can bypass the Save dialog. Only deliver a newly
+// requested attachment after the local candidates agree, never overwrite.
+function saveVerifiedAttachment({name,localPath,bytes,sha256},downloads){
+  if(!localPath||!sha256||name!==path.basename(localPath)||!localDirectory(downloads))return false;
+  const dest=path.join(downloads,name);
+  if(verifyAttachment(localPath,bytes)!==sha256)return false;
+  if(!fs.existsSync(dest)){
+    try{fs.copyFileSync(localPath,dest,fs.constants.COPYFILE_EXCL);}
+    catch{return false;}
+  }
+  return verifyAttachment(dest,bytes)===sha256;
 }
 
 function verifyAttachment(file,bytes){
@@ -68,4 +97,4 @@ function parseAttachments(raw,roots=downloadRoots(),verify=false){
   }
   return items;
 }
-module.exports={parseAttachments,downloadRoots};
+module.exports={parseAttachments,downloadRoots,localDirectory,saveVerifiedAttachment};

@@ -3,21 +3,22 @@ $ErrorActionPreference='Stop'
 $stage='LOCAL_LOOKUP'
 $check=@'
 const fs=require('node:fs'),path=require('node:path');
-const {parseAttachments,downloadRoots}=require(path.join(process.argv[1],'../services/gwetalk/gwe-attachments.cjs'));
+const {parseAttachments,downloadRoots,localDirectory,saveVerifiedAttachment}=require(path.join(process.argv[1],'../services/gwetalk/gwe-attachments.cjs'));
 const profile=JSON.parse(fs.readFileSync(path.join(process.argv[1],'../private/profile.json'),'utf8').replace(/^\uFEFF/,''));
 const me=profile.person?.name||profile.profile?.name;
 const db=new (require('node:sqlite').DatabaseSync)(path.join(process.env.GWE_TALK_HOME||path.join(process.env.SystemDrive||'C:','/UCWARE/GWE Talk'),'Data/message/msg_data.db'),{readOnly:true});
 db.exec('PRAGMA query_only=ON;PRAGMA trusted_schema=OFF;BEGIN');
 const owners=db.prepare("SELECT DISTINCT msg_owner_id FROM tbl_message WHERE msg_kind='send' AND msg_owner_id=msg_send_id AND msg_send_name=? LIMIT 2").all(me);
 if(owners.length!==1||!owners[0].msg_owner_id)process.exit(2);
-const roots=downloadRoots();
-for(const folder of process.argv.slice(6,9)){
+const downloads=process.argv[6];
+const roots=downloadRoots(undefined,downloads);
+for(const folder of process.argv.slice(7,9)){
  if(folder&&path.isAbsolute(folder)&&!roots.includes(folder))roots.push(folder);
 }
 const [subject,source,stamp,index]=process.argv.slice(2);
 const sender=source.slice(1),at=stamp.slice(1);
 const rows=db.prepare("SELECT msg_srh_content,msg_send_name,msg_file_list,msg_read_date,msg_recv_date FROM tbl_message WHERE msg_owner_id=? AND msg_kind='recv' AND group_id='recv' AND msg_subject=? AND (?='' OR msg_send_name=?) AND (?='' OR substr(msg_recv_date,1,14)=?) LIMIT 2").all(owners[0].msg_owner_id,subject,sender,sender,at,at);
-const body=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
+const {body,deliver,names}=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
 if(rows.length===1&&rows[0].msg_srh_content){
   const norm=s=>String(s||'').replace(/\s+/g,'');
   const text=norm(rows[0].msg_srh_content);
@@ -38,24 +39,27 @@ files.forEach((f,i)=>{
  if(!/\.(pdf|hwp|hwpx|xlsx|docx|pptx|jpe?g|png)$/i.test(f.name)||f.bytes<=0||f.bytes>52428800||roots.some(d=>fs.existsSync(path.join(d,f.name)))||files.some((g,j)=>j!==i&&g.name.toLowerCase()===f.name.toLowerCase()))blocked.push(i+1);
 });
 
+if(deliver?.length){
+ if(missing.length||names!==files.map(f=>f.name).join('|')||!deliver.every(i=>saveVerifiedAttachment(files[i-1],downloads)))process.exit(5);
+}
 const compact=s=>String(s||'').replace(/\s+/g,'');
 const text=compact(rows[0].msg_srh_content),shown=compact(body);
-console.log(JSON.stringify({hashes:files.map(f=>f.sha256||null),names:files.map(f=>f.name),root:roots[0],match:rows[0].unique===true&&!!text&&(shown===text||shown.replace(/[\u{10000}-\u{10FFFF}]/gu,"�".repeat(6))===text),read:/^[12]\d{13}/.test(rows[0].msg_read_date||''),total:files.length,local:files.filter(f=>f.localPath).length,missing,blocked}));
+console.log(JSON.stringify({hashes:files.map(f=>f.sha256||null),names:files.map(f=>f.name),root:localDirectory(downloads)?downloads:null,match:rows[0].unique===true&&!!text&&(shown===text||shown.replace(/[\u{10000}-\u{10FFFF}]/gu,"�".repeat(6))===text),read:/^[12]\d{13}/.test(rows[0].msg_read_date||''),total:files.length,local:files.filter(f=>f.localPath).length,missing,blocked}));
 '@
 $docs=[Environment]::GetFolderPath('MyDocuments')
 $known=(Get-ItemProperty -LiteralPath 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Explorer/User Shell Folders' -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'
 if(!$known){$known=Join-Path $HOME 'Downloads'}
 $messenger=Join-Path $docs '메신저 다운로드'
 $english=Join-Path $docs 'Messenger Download'
-function Check-Files([string]$body='',[switch]$Verify){
+function Check-Files([string]$body='',[switch]$Verify,[int[]]$Deliver=@()){
  $validation=if($Verify){'verify'}else{'fast'}
- $s=ConvertTo-Json -InputObject $body -Compress|node --no-warnings -e $check $PSScriptRoot $Subject "s$Sender" "t$utc" $Index $known $messenger $english $validation
- if($LASTEXITCODE){throw $(switch($LASTEXITCODE){2{'OWNER_UNVERIFIED'}3{'MESSAGE_NOT_UNIQUE'}4{'ATTACHMENT_INVALID'}default{'LOCAL_LOOKUP_FAILED'}})}
+ $s=@{body=$body;deliver=$Deliver;names=$originalNames}|ConvertTo-Json -Compress|node --no-warnings -e $check $PSScriptRoot $Subject "s$Sender" "t$utc" $Index $known $messenger $english $validation
+ if($LASTEXITCODE){throw $(switch($LASTEXITCODE){2{'OWNER_UNVERIFIED'}3{'MESSAGE_NOT_UNIQUE'}4{'ATTACHMENT_INVALID'}5{'DOWNLOAD_UNVERIFIED'}default{'LOCAL_LOOKUP_FAILED'}})}
  $s|ConvertFrom-Json
 }
 function Result($state){
  if($state -eq 'DOWNLOADED_VERIFIED'){
-  $checked=Check-Files -Verify
+  $checked=Check-Files -Verify -Deliver $requested
   if($checked.missing.Count -or ($checked.names -join '|') -cne ($a.names -join '|')){$state='DOWNLOAD_UNVERIFIED'}
   $a=$checked
  }
@@ -72,12 +76,20 @@ $focus=$null
 $eumGate=$null
 try {
  $a=Check-Files -Verify
- if(!$a.missing.Count){return Result VERIFIED_LOCAL}
+ if(!$a.missing.Count){
+  if($Download){
+   $originalNames=$a.names -join '|'
+   $selected=if($Index){@($Index)}else{1..$a.total}
+   $a=Check-Files -Verify -Deliver @($selected)
+  }
+  return Result VERIFIED_LOCAL
+ }
  if(!$Download){return Result MISSING_LOCAL}
  if([string]::IsNullOrWhiteSpace($Sender)){return Result SENDER_REQUIRED}
  if(!$ReceivedAt){return Result RECEIVED_AT_REQUIRED}
  if(!$a.read){return Result UNREAD_MESSAGE}
  if($a.blocked.Count){return Result FILE_CONFLICT_OR_UNSUPPORTED}
+ if(!$a.root){return Result DOWNLOAD_FOLDER_UNKNOWN}
  $stage='OPEN_MESSAGE'
 $eumGate=[Threading.Mutex]::new($false,'Local\GworkPersonal.Eum.UI')
 
@@ -178,6 +190,7 @@ $invoke=$null
 $allFiles=(!$Index -and $a.missing.Count -eq $a.total -and $buttons.Count -eq 1 -and
  $buttons[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke))
 $originalNames=$a.names -join '|'
+$requested=if($Index){@($Index)}else{1..$a.total}
 foreach($row in @($a.missing)){
  $stage='DOWNLOAD'
  $a=Read-Target

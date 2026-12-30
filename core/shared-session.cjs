@@ -329,12 +329,25 @@ function controller(session,control,config){
       if(new URL(page.url()).origin!==u.origin||new URL(page.url()).pathname!==u.pathname)fail('TAB_LOGIN_REQUIRED');
       try{await waitForTask(page);}
       catch(e){
-        // Only an unassigned, newly opened page can retry navigation. No work has run yet.
-        if(e.safeCode!=='NEIS_SESSION_EXPIRED'||state==='expired'||recycled)throw e;
-        await restore();
-        if(!available(page)||await access(page)!=='expired')fail('VIEW_CHANGED');
-        await page.goto(taskUrl,navigation);
-        await waitForTask(page);
+        if(e.safeCode==='TAB_DIALOG_BLOCKED'&&!request?.modify&&
+           await require('./read-notice.cjs').candidate(page)){
+          const gate=await require('./takeover.cjs').installTakeover(page);
+          await gate.begin();
+          try{
+            await require('./read-notice.cjs').clearReadNotice(page,async()=>{
+              if(disconnected())fail('SESSION_CONNECTION_LOST');
+              await gate.beforeStep();
+            });
+          }finally{await gate.end();}
+          await waitForTask(page);
+        }else{
+          // Only an unassigned, newly opened page can retry navigation. No work has run yet.
+          if(e.safeCode!=='NEIS_SESSION_EXPIRED'||state==='expired'||recycled)throw e;
+          await restore();
+          if(!available(page)||await access(page)!=='expired')fail('VIEW_CHANGED');
+          await page.goto(taskUrl,navigation);
+          await waitForTask(page);
+        }
       }
       if(disconnected())fail('SESSION_CONNECTION_LOST');
       const guard=await require('./takeover.cjs').installTakeover(page);
@@ -414,6 +427,9 @@ function pageController(session,control,{root,runId,outputDir,topic,warm}){
         .filter({has:page.getByRole('button',{name:/^(확인|예|아니오|동의|계속)$/})}).first();
       await dialog.waitFor({state:'visible',timeout:6500});
       if(finished||busy||await control.state()!=='idle'||!await dialog.isVisible())return;
+      // The next guarded read handles a sole informational notice. The
+      // background watcher itself never clicks or resumes a paused tab.
+      if(topic&&await require('./read-notice.cjs').candidate(page))return;
       const url=new URL(page.url());
       if(url.origin!=='https://gwe.neis.go.kr'||!['/jsp/main.jsp','/'].includes(url.pathname))return;
       if(!finished&&await control.attention()==='paused')await session.showMain();
